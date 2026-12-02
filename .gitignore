@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual environments
+venv/
+.venv/
+
+# Environment variables
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# Data files (optional if large)
+data/*.csv
+data/*.xlsx
+
+# OS files
+Thumbs.db
+.DS_Store
