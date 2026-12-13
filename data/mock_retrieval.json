@@ -1,0 +1,21 @@
+[
+  {
+    "claim": "ISRO successfully launched its Chandrayaan-3 mission to the lunar south pole.",
+    "articles": [
+      {
+        "title": "Chandrayaan-3 lander touches down near lunar south pole",
+        "description": "ISRO confirmed the Vikram lander made a soft landing near the moon's south pole region.",
+        "url": "https://www.thehindu.com/sci-tech/science/chandrayaan-3-landing/article-sample.ece",
+        "publishedAt": "2023-08-23T12:40:00Z",
+        "source": { "name": "The Hindu" }
+      },
+      {
+        "title": "India's space agency marks lunar south pole milestone with Chandrayaan-3",
+        "description": "Mission controllers celebrated telemetry signals after the successful touchdown.",
+        "url": "https://www.reuters.com/science/chandrayaan-3-south-pole-milestone/",
+        "publishedAt": "2023-08-23T13:05:00Z",
+        "source": { "name": "Reuters" }
+      }
+    ]
+  }
+]
