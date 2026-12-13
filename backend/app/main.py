@@ -1,20 +1,91 @@
-"""FastAPI backend exposing /health and /verify endpoints for claim verification."""
+"""FastAPI backend exposing /, /health, /verify, and /cache endpoints."""
 
+from collections import OrderedDict
+import logging
 import os
+import threading
 import time
-from typing import Any
+from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .schemas import (
+    ErrorResponse,
     HealthResponse,
     SourceEvidence,
     VerifyRequest,
     VerifyResponse,
 )
 
+logger = logging.getLogger(__name__)
+
 API_VERSION = "1.0.0"
+CACHE_TTL_SECONDS = 600  # 10 minutes
+CACHE_MAX_SIZE = 256
+
+
+class TTLCache:
+    """Thread-safe in-memory LRU cache with per-entry time-to-live expiration."""
+
+    def __init__(
+        self,
+        max_size: int = CACHE_MAX_SIZE,
+        ttl_seconds: int = CACHE_TTL_SECONDS,
+    ) -> None:
+        self._max_size = max_size
+        self._ttl_seconds = ttl_seconds
+        self._store: OrderedDict[str, tuple[float, VerifyResponse]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _normalize_key(claim: str, max_sources: int) -> str:
+        """Build a case-insensitive, whitespace-normalized cache key."""
+        normalized_claim = " ".join(claim.lower().split())
+        return f"{normalized_claim}::max_sources={max_sources}"
+
+    def get(self, claim: str, max_sources: int) -> Optional[VerifyResponse]:
+        """Return cached VerifyResponse if present and not expired; otherwise None."""
+        key = self._normalize_key(claim, max_sources)
+        now = time.monotonic()
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            expires_at, value = entry
+            if now >= expires_at:
+                del self._store[key]
+                return None
+            self._store.move_to_end(key)
+            return value
+
+    def set(self, claim: str, max_sources: int, value: VerifyResponse) -> None:
+        """Store a response in the cache and evict the oldest entry if full."""
+        key = self._normalize_key(claim, max_sources)
+        expires_at = time.monotonic() + self._ttl_seconds
+        with self._lock:
+            if key in self._store:
+                self._store.move_to_end(key)
+            self._store[key] = (expires_at, value)
+            while len(self._store) > self._max_size:
+                self._store.popitem(last=False)
+
+    def clear(self) -> int:
+        """Remove all cached entries and return how many were cleared."""
+        with self._lock:
+            count = len(self._store)
+            self._store.clear()
+            return count
+
+    def size(self) -> int:
+        """Prune expired entries and return the number of active cached items."""
+        now = time.monotonic()
+        with self._lock:
+            expired_keys = [k for k, (exp, _) in self._store.items() if now >= exp]
+            for k in expired_keys:
+                del self._store[k]
+            return len(self._store)
 
 
 class PipelineNotReadyError(RuntimeError):
@@ -146,10 +217,37 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+response_cache = TTLCache()
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    """Return structured JSON instead of raw tracebacks on unexpected errors."""
+    logger.exception("Unhandled error during request: %s", exc)
+    payload = ErrorResponse(
+        detail="An unexpected internal server error occurred.",
+        error_code="INTERNAL_ERROR",
+    )
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content=payload.model_dump(),
+    )
+
+
+@app.get("/", tags=["System"])
+def root() -> dict[str, str]:
+    """Friendly landing endpoint pointing users to /docs and /health."""
+    return {
+        "service": "Fake News Verification API",
+        "version": API_VERSION,
+        "docs": "/docs",
+        "health": "/health",
+    }
+
 
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 def health_check() -> HealthResponse:
-    """Report service readiness for the frontend and monitoring."""
+    """Report service readiness and live cache size."""
     if _is_mock_mode():
         ready = True
     else:
@@ -163,14 +261,33 @@ def health_check() -> HealthResponse:
         status="ok" if ready else "degraded",
         version=API_VERSION,
         pipeline_ready=ready,
-        cache_size=0,  # Caching will be added in Phase 3.
+        cache_size=response_cache.size(),
     )
 
 
-@app.post("/verify", response_model=VerifyResponse, tags=["Verification"])
+@app.post(
+    "/verify",
+    response_model=VerifyResponse,
+    responses={
+        400: {"model": ErrorResponse, "description": "Invalid claim value"},
+        422: {"model": ErrorResponse, "description": "Schema validation error"},
+        502: {"model": ErrorResponse, "description": "Upstream news retrieval failure"},
+        503: {"model": ErrorResponse, "description": "Pipeline modules not ready"},
+        504: {"model": ErrorResponse, "description": "Upstream retrieval timed out"},
+    },
+    tags=["Verification"],
+)
 def verify_claim(request: VerifyRequest) -> VerifyResponse:
-    """Verify a news claim by running the 4-stage NLP and retrieval pipeline."""
+    """Verify a news claim using cached results or the live NLP pipeline."""
     start_time = time.perf_counter()
+
+    if request.use_cache:
+        cached_result = response_cache.get(request.claim, request.max_sources)
+        if cached_result is not None:
+            elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            return cached_result.model_copy(
+                update={"cached": True, "latency_ms": elapsed_ms}
+            )
 
     try:
         result = run_verification_pipeline(
@@ -182,9 +299,24 @@ def verify_claim(request: VerifyRequest) -> VerifyResponse:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    except TimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="News retrieval timed out. Please try again.",
+        ) from exc
+    except ConnectionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to reach news retrieval service: {exc}",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
 
     elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
-    return VerifyResponse(
+    response = VerifyResponse(
         claim=result["claim"],
         verdict=result["verdict"],
         confidence=result["confidence"],
@@ -193,3 +325,15 @@ def verify_claim(request: VerifyRequest) -> VerifyResponse:
         cached=False,
         latency_ms=elapsed_ms,
     )
+
+    if request.use_cache:
+        response_cache.set(request.claim, request.max_sources, response)
+
+    return response
+
+
+@app.delete("/cache", tags=["System"])
+def clear_cache() -> dict[str, int]:
+    """Clear all cached verification responses (useful during testing/demos)."""
+    cleared = response_cache.clear()
+    return {"cleared_entries": cleared}
