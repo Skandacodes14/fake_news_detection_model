@@ -1,0 +1,62 @@
+[
+  {
+    "claim": "The World Health Organization declared mpox a public health emergency of international concern in August 2024.",
+    "expected_verdict": "Supported",
+    "category": "public_health"
+  },
+  {
+    "claim": "India's Chandrayaan-3 mission successfully soft-landed near the lunar south pole in August 2023.",
+    "expected_verdict": "Supported",
+    "category": "science_space"
+  },
+  {
+    "claim": "The Paris Agreement on climate change was adopted at COP21 in December 2015.",
+    "expected_verdict": "Supported",
+    "category": "environment"
+  },
+  {
+    "claim": "The Eiffel Tower is located in Berlin, Germany.",
+    "expected_verdict": "Contradicted",
+    "category": "geography"
+  },
+  {
+    "claim": "An undisclosed private consortium signed a binding deal to build a commercial underwater railway between Mumbai and Muscat by 2027.",
+    "expected_verdict": "Insufficient Evidence",
+    "category": "infrastructure"
+  },
+  {
+    "claim": "The human heart has six separate pumping chambers.",
+    "expected_verdict": "Contradicted",
+    "category": "biology"
+  },
+  {
+    "claim": "The Reserve Bank of India permanently abolished the 500 rupee currency note in 2025.",
+    "expected_verdict": "Contradicted",
+    "category": "economy"
+  },
+  {
+    "claim": "Moderate daily coffee consumption significantly increases overall mortality risk across all adult populations.",
+    "expected_verdict": "Conflicting Evidence",
+    "category": "health_nutrition"
+  },
+  {
+    "claim": "Remote work mandates universally reduce software engineering team productivity compared to full-time office attendance.",
+    "expected_verdict": "Conflicting Evidence",
+    "category": "workplace"
+  },
+  {
+    "claim": "Replacing all conventional plastic packaging with bioplastics immediately lowers total lifecycle carbon emissions in every region.",
+    "expected_verdict": "Conflicting Evidence",
+    "category": "environment"
+  },
+  {
+    "claim": "A confidential internal memo from an unnamed startup plans to replace every smartphone battery with solid-state glass by next Tuesday.",
+    "expected_verdict": "Insufficient Evidence",
+    "category": "technology"
+  },
+  {
+    "claim": "Local municipal council in District 9 secretly approved a zero-tax policy for all electric bicycles starting yesterday.",
+    "expected_verdict": "Insufficient Evidence",
+    "category": "policy"
+  }
+]
