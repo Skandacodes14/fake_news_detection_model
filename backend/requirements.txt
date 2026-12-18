@@ -7,10 +7,10 @@ httpx>=0.27.0
 pytest>=8.0.0
 
 # --- Member 1 & Member 2: NLP & Retrieval (add exact versions as needed) ---
-# nltk
+# nltk  (not required; preprocessing uses stdlib only)
 # pandas
-# numpy
-# transformers
-# sentence-transformers
-# torch
-# requests
+numpy
+transformers>=4.30.0
+sentence-transformers>=2.2.0
+# torch  (already installed: torch 2.13.0)
+# requests  (already installed: requests 2.34.2)

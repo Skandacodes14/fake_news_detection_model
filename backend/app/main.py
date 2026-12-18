@@ -183,7 +183,11 @@ def run_verification_pipeline(claim: str, max_sources: int = 5) -> dict[str, Any
         cleaned_claim = claim
         search_query = str(prep_result)
 
-    candidates = retrieve_evidence(search_query, max_results=max_sources * 2)
+    candidates = retrieve_evidence(
+                claim=cleaned_claim,
+                queries=[search_query],
+                top_k=max_sources * 2
+            )
     scored_evidence = score_evidence(cleaned_claim, candidates)
     aggregated = aggregate_verdict(cleaned_claim, scored_evidence)
 
