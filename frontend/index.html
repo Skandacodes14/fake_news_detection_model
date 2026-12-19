@@ -5,16 +5,107 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VeriFact — Don't Just Believe. Verify.</title>
   <meta name="description" content="VeriFact is an NLP-powered news verification platform that retrieves related reporting from multiple publishers, compares supporting and contradicting evidence, and links to original sources.">
+
+  <!-- Browser tab icon (generated inside assets/vf-mark.png; replace with your own anytime) -->
   <link rel="icon" type="image/png" href="assets/vf-mark.png">
+
+  <!-- Google Fonts: Bodoni Moda (wordmark), Poppins (headings/buttons), DM Sans (body/forms) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:ital,opsz,wght@0,6..96,600;0,6..96,700;1,6..96,600&family=Cinzel:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,600;6..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Poppins:ital,wght@0,500;0,600;0,700;1,600;1,700&display=swap" rel="stylesheet">
+
+  <!-- Core app styles and intro overlay styles (must stay in the same folder as index.html) -->
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="intro.css">
+
+  <!-- Load saved light/dark preference before painting the body -->
   <script src="theme.js"></script>
 </head>
-<body>
-  <!-- Initial Entry / Welcome Screen -->
-  <section id="entry-screen" class="entry-screen" aria-labelledby="entry-title">
+<body class="intro-active">
+  <!--
+    Hidden SVG sprite containing:
+    1) #vf-monogram   — crisp vector VF monogram used in the intro reveal (auto-adapts to dark/light mode)
+    2) #vf-ring-grad  — gradient stroke for the animated magnifying lens ring
+  -->
+  <svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true">
+    <defs>
+      <symbol id="vf-monogram" viewBox="0 0 226 160">
+        <!-- V: top-left serif + heavy descending diagonal -->
+        <path fill="currentColor" d="M14 24H62V26.8C51 27.3 47 29.8 51.2 39L93.8 118.5L88.8 136H85.8L31.4 36.8C27.2 29.6 22.8 27.2 14 26.8Z"/>
+        <!-- V: thin rising diagonal -->
+        <path fill="currentColor" d="M85.8 136H89.4L129.6 38.5H125.9Z"/>
+        <!-- F: cap serif, heavy vertical stem, baseline serif -->
+        <path fill="currentColor" d="M113 24H147V133.2C147 133.2 152.2 133.4 160 133.6V136H113V133.6C121.8 133.2 126.5 131.2 126.5 124.2V36.4C126.5 29.6 121.8 27.2 113 26.8Z"/>
+        <!-- F: top crossbar sweeping into downward beak -->
+        <path fill="currentColor" d="M144 24H189C199.5 24 205.5 30.2 212.5 54.5L208.2 55.6C201.4 35.8 194.2 28.2 180.4 27.6H144Z"/>
+        <!-- F: middle crossbar with vertical T-serif -->
+        <path fill="currentColor" d="M144 77.6H184.8C188.6 77.4 190.4 74.6 190.4 67.2V57H193.6V102.2H190.4V91.2C190.4 83.8 188.6 81.2 184.8 80.8H144Z"/>
+      </symbol>
+      <linearGradient id="vf-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="#2563eb"/>
+        <stop offset="55%" stop-color="#0ea5e9"/>
+        <stop offset="100%" stop-color="#16a34a"/>
+      </linearGradient>
+    </defs>
+  </svg>
+
+  <!-- ======================================================================
+       1. Fullscreen Intro Animation Overlay
+       Clean visual-only animation: NO stage indicators or narration text.
+       Only the Skip Intro button sits in the bottom-right corner.
+       ====================================================================== -->
+  <section id="vf-intro" class="vf-intro" data-state="cards" aria-label="VeriFact opening animation">
+    <!-- Subtle radial glow and faint grid backdrop -->
+    <div class="vf-intro-backdrop" aria-hidden="true"></div>
+
+    <!-- Container where intro.js spawns floating news cards around the focal article -->
+    <div id="vf-intro-stage" class="vf-intro-stage" aria-hidden="true">
+      <article id="vf-intro-focal" class="vf-focal"></article>
+    </div>
+
+    <!-- Converging accent dots used during the transition to the monogram -->
+    <div id="vf-intro-particles" class="vf-particles" aria-hidden="true"></div>
+
+    <!-- Animated magnifying lens that sweeps over cards and highlights the central article -->
+    <div id="vf-intro-lens" class="vf-lens-rig" aria-hidden="true">
+      <svg class="vf-lens-ring-svg" viewBox="0 0 280 280">
+        <circle class="vf-ring-track" cx="140" cy="140" r="130"/>
+        <circle id="vf-progress-arc" class="vf-ring-progress" cx="140" cy="140" r="130"/>
+      </svg>
+      <div class="vf-lens-glass">
+        <div id="vf-intro-lens-clone" class="vf-lens-clone"></div>
+        <div class="vf-lens-sweep"></div>
+        <div class="vf-lens-glint"></div>
+      </div>
+      <div class="vf-lens-handle"></div>
+    </div>
+
+    <!-- Clean final brand lockup revealed at the end of the animation -->
+    <div id="vf-intro-brand" class="vf-intro-brand" aria-hidden="true">
+      <svg class="vf-monogram-svg" viewBox="0 0 226 160">
+        <use href="#vf-monogram"/>
+      </svg>
+      <div class="vf-brand-rule"></div>
+      <p class="vf-brand-name">VERIFACT</p>
+      <p class="vf-brand-tagline">Don't Just Believe. <em>Verify.</em></p>
+    </div>
+
+    <!-- Minimal bottom-right Skip Intro button -->
+    <div class="vf-intro-hud">
+      <button type="button" id="vf-intro-skip" class="vf-skip-btn">
+        <span>Skip Intro</span>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M5 12h14M13 5l7 7-7 7"/>
+        </svg>
+      </button>
+    </div>
+  </section>
+
+  <!-- ======================================================================
+       2. Full-Page Login / Create Account Entry Screen
+       Uses "entry-" prefixed IDs so it stays separate from the guest modal.
+       ====================================================================== -->
+  <section id="entry-screen" class="entry-screen" hidden aria-labelledby="entry-title">
     <div class="hero-backdrop" aria-hidden="true">
       <div class="hero-glow"></div>
       <svg class="hero-globe entry-globe" viewBox="0 0 360 360" fill="none">
@@ -26,7 +117,15 @@
       </svg>
     </div>
 
+    <!-- Top-right quick controls: Replay Intro + Dark/Light toggle -->
     <div class="entry-topbar">
+      <button type="button" class="btn-topbar-ghost" data-replay-intro>
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+          <path d="M3 3v5h5"/>
+        </svg>
+        <span>Replay Intro</span>
+      </button>
       <button class="theme-switch" data-theme-toggle type="button" aria-label="Toggle dark or light theme" aria-pressed="false">
         <span class="theme-option theme-option-light" aria-hidden="true">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -42,46 +141,144 @@
       </button>
     </div>
 
-    <div class="entry-card">
-      <div class="entry-brand">
-        <span class="logo-frame logo-frame-xl">
-          <img src="assets/vf-mark.png" alt="VeriFact official VF monogram" width="104" height="104">
-        </span>
-        <span class="entry-wordmark">VERIFACT</span>
+    <div class="wrap entry-layout">
+      <!-- Left column: Brand identity and key platform highlights -->
+      <div class="entry-showcase">
+        <div class="entry-brand">
+          <span class="logo-frame logo-frame-lg">
+            <img src="assets/vf-mark.png" alt="VeriFact official VF monogram" width="76" height="76">
+          </span>
+          <span class="entry-wordmark">VERIFACT</span>
+        </div>
+
+        <h1 id="entry-title" class="entry-tagline">Don't Just Believe. <em>Verify.</em></h1>
+        <p class="entry-subtitle">Compare claims against <strong>multi-publisher reporting</strong> using sentence embeddings and <strong>Natural Language Inference</strong>—with direct source links so you judge the evidence yourself.</p>
+
+        <ul class="entry-highlights">
+          <li>
+            <span class="entry-hi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+              </svg>
+            </span>
+            <span><strong>Cross-publisher retrieval</strong> ranks articles closest in meaning to your claim.</span>
+          </li>
+          <li>
+            <span class="entry-hi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v18M5 8h14M3 16l3-8 3 8a4 4 0 0 1-6 0zM15 16l3-8 3 8a4 4 0 0 1-6 0z"/>
+              </svg>
+            </span>
+            <span><strong>Evidence-first verdicts:</strong> Supported, Contradicted, Conflicting, or Insufficient.</span>
+          </li>
+          <li>
+            <span class="entry-hi-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
+              </svg>
+            </span>
+            <span><strong>Full transparency</strong> with reliability scores, snippets, and original article links.</span>
+          </li>
+        </ul>
       </div>
 
-      <h1 id="entry-title" class="entry-tagline">Don't Just Believe. <em>Verify.</em></h1>
-      <p class="entry-subtitle">NLP-powered news verification that compares multi-publisher reporting, examines supporting and contradicting evidence, and connects you directly with original sources.</p>
+      <!-- Right column: Login & Create Account Card -->
+      <div class="entry-auth-card">
+        <div class="auth-card-head">
+          <h2>Welcome to VeriFact</h2>
+          <p><strong>Sign in</strong> or <strong>create an account</strong> to save your verification history.</p>
+        </div>
 
-      <div class="entry-actions">
-        <button type="button" id="entry-login-btn" class="btn-verify entry-btn-primary">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
-            <polyline points="10 17 15 12 10 7"/>
-            <line x1="15" y1="12" x2="3" y2="12"/>
-          </svg>
-          <span>Login / Create Account</span>
-        </button>
+        <div class="auth-tabs" role="tablist" aria-label="Entry account authentication">
+          <button type="button" role="tab" id="entry-tab-login" class="auth-tab" aria-selected="true" aria-controls="entry-login-form">Login</button>
+          <button type="button" role="tab" id="entry-tab-register" class="auth-tab" aria-selected="false" aria-controls="entry-register-form" tabindex="-1">Create Account</button>
+        </div>
 
-        <button type="button" id="entry-guest-btn" class="btn-secondary entry-btn-secondary">
-          <span>Continue without Login</span>
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M5 12h14M13 5l7 7-7 7"/>
-          </svg>
-        </button>
+        <!-- Login Form -->
+        <form id="entry-login-form" class="auth-form" role="tabpanel" aria-labelledby="entry-tab-login" novalidate>
+          <div class="form-field">
+            <label class="field-label" for="entry-login-username">Username</label>
+            <input id="entry-login-username" type="text" autocomplete="username" placeholder="Enter your username" required>
+          </div>
+
+          <div class="form-field">
+            <label class="field-label" for="entry-login-password">Password</label>
+            <div class="password-wrap">
+              <input id="entry-login-password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+              <button type="button" class="toggle-pw" data-toggle-pw="entry-login-password" aria-label="Show password">Show</button>
+            </div>
+          </div>
+
+          <p id="entry-login-feedback" class="form-feedback" role="alert"></p>
+
+          <button type="submit" class="btn-verify auth-submit-btn">
+            <span>Login &amp; Open VeriFact</span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 5l7 7-7 7"/>
+            </svg>
+          </button>
+        </form>
+
+        <!-- Create Account Form -->
+        <form id="entry-register-form" class="auth-form" role="tabpanel" aria-labelledby="entry-tab-register" hidden novalidate>
+          <div class="form-field">
+            <label class="field-label" for="entry-reg-username">Username <span class="req">*</span></label>
+            <input id="entry-reg-username" type="text" autocomplete="username" placeholder="e.g., alex_research (min 3 characters)" required>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label class="field-label" for="entry-reg-name">Full Name</label>
+              <input id="entry-reg-name" type="text" autocomplete="name" placeholder="Optional">
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="entry-reg-email">Email</label>
+              <input id="entry-reg-email" type="email" autocomplete="email" placeholder="Optional">
+            </div>
+          </div>
+
+          <div class="form-field">
+            <label class="field-label" for="entry-reg-password">Password <span class="req">*</span></label>
+            <div class="password-wrap">
+              <input id="entry-reg-password" type="password" autocomplete="new-password" placeholder="Minimum 6 characters" required>
+              <button type="button" class="toggle-pw" data-toggle-pw="entry-reg-password" aria-label="Show password">Show</button>
+            </div>
+          </div>
+
+          <p id="entry-register-feedback" class="form-feedback" role="alert"></p>
+
+          <button type="submit" class="btn-verify auth-submit-btn">
+            <span>Create Account &amp; Continue</span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 5l7 7-7 7"/>
+            </svg>
+          </button>
+        </form>
+
+        <!-- Guest access shortcut -->
+        <div class="entry-guest-row">
+          <button type="button" id="entry-guest-btn" class="link-guest">
+            <span>Continue without Login</span>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12h14M13 5l7 7-7 7"/>
+            </svg>
+          </button>
+          <p class="auth-storage-note">Accounts and verification history are saved locally in this browser until backend authentication is connected.</p>
+        </div>
       </div>
-
-      <p class="entry-note">Sign in or create an account to save your verification history and revisit past evidence reports anytime.</p>
     </div>
   </section>
 
-  <!-- Main VeriFact Application Shell -->
+  <!-- ======================================================================
+       3. Main VeriFact Application Shell (Header + Verifier + History + Footer)
+       ====================================================================== -->
   <div id="app-shell" hidden>
     <a class="skip-link" href="#main-content">Skip to main content</a>
 
+    <!-- Sticky Navigation Bar -->
     <header class="site-header">
       <div class="wrap nav-bar">
-        <a class="brand" href="#home" id="brand-home-link" aria-label="VeriFact Home">
+        <a class="brand" href="#home" id="brand-home-link" data-view="verifier" aria-label="VeriFact Home">
           <span class="logo-frame">
             <img src="assets/vf-mark.png" alt="VeriFact VF monogram" width="38" height="38">
           </span>
@@ -100,6 +297,13 @@
         </nav>
 
         <div class="nav-actions">
+          <button type="button" class="btn-icon-replay" data-replay-intro title="Replay intro animation" aria-label="Replay intro animation">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+              <path d="M3 3v5h5"/>
+            </svg>
+          </button>
+
           <button class="theme-switch" id="theme-toggle" data-theme-toggle type="button" aria-label="Toggle dark or light theme" aria-pressed="false">
             <span class="theme-option theme-option-light" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -135,18 +339,19 @@
       </div>
     </header>
 
+    <!-- Live FastAPI Backend Connection Banner -->
     <div id="backend-status" class="status-banner" role="status" aria-live="polite">
       <div class="wrap status-inner">
         <span class="status-message">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="status-text">Checking connection to the VeriFact NLP backend…</span>
+          <span id="status-text">Checking connection to the VeriFact backend…</span>
         </span>
         <button id="retry-backend" class="status-retry" type="button" hidden>Retry connection</button>
       </div>
     </div>
 
     <main id="main-content">
-      <!-- Verifier View -->
+      <!-- ==================== Verifier View ==================== -->
       <div id="verifier-view">
         <section class="hero" id="home">
           <div class="hero-backdrop" aria-hidden="true">
@@ -176,8 +381,9 @@
 
             <h1>Verify the <em>truth</em> before you believe it.</h1>
 
-            <p class="hero-lead">Explore the evidence behind the news. VeriFact uses Natural Language Processing to analyse claims, discover related reporting and connect you with relevant sources so you can make informed decisions.</p>
+            <p class="hero-lead">Explore the evidence behind the news. VeriFact uses <strong>Natural Language Processing</strong> to analyse claims, compare <strong>multi-publisher reporting</strong>, and link you directly to original sources so you can decide for yourself.</p>
 
+            <!-- Verification Input Card (URL or Text) -->
             <form id="verify-form" class="verify-card" novalidate>
               <div class="tab-bar" role="tablist" aria-label="Verification input method">
                 <button type="button" class="tab-btn" role="tab" id="tab-url" aria-selected="true" aria-controls="panel-url">
@@ -196,6 +402,7 @@
                 </button>
               </div>
 
+              <!-- URL Panel -->
               <div id="panel-url" class="tab-panel" role="tabpanel" aria-labelledby="tab-url">
                 <label class="field-label" for="url-input">News article URL</label>
                 <div class="url-row">
@@ -217,6 +424,7 @@
                 <p class="field-hint">Paste a full, publicly accessible article link starting with <code>https://</code> or <code>http://</code>.</p>
               </div>
 
+              <!-- Text Panel -->
               <div id="panel-text" class="tab-panel" role="tabpanel" aria-labelledby="tab-text" hidden>
                 <label class="field-label" for="claim-input">Headline, rumour, statement or complete article</label>
                 <textarea id="claim-input" rows="5" maxlength="2000" placeholder="Paste a news headline, social media claim, statement or article excerpt to investigate…"></textarea>
@@ -229,7 +437,7 @@
                   </div>
                 </div>
                 <div class="text-submit-row">
-                  <p class="field-hint">VeriFact extracts the central claim and retrieves related reporting for comparison.</p>
+                  <p class="field-hint">Submit any statement or excerpt to retrieve related reporting side by side.</p>
                   <button type="submit" id="verify-btn-text" class="btn-verify">
                     <span class="spinner" aria-hidden="true"></span>
                     <span class="btn-label">Verify</span>
@@ -240,9 +448,10 @@
                 </div>
               </div>
 
+              <!-- Inline validation feedback, loading skeleton, and error display -->
               <p id="form-feedback" class="form-feedback" role="alert" aria-live="assertive"></p>
               <div id="verify-loading" class="verify-loading" hidden aria-live="polite">
-                <p class="verify-loading-text">Extracting central claim, searching publishers and comparing evidence…</p>
+                <p class="verify-loading-text">Searching related sources and gathering evidence…</p>
                 <div class="skeleton-card"></div>
                 <div class="skeleton-card"></div>
               </div>
@@ -251,6 +460,7 @@
           </div>
         </section>
 
+        <!-- Evidence Report Results (revealed after POST /verify succeeds) -->
         <section class="wrap results-section" id="results" hidden aria-labelledby="results-heading">
           <div class="results-header">
             <div>
@@ -262,6 +472,7 @@
           <div id="results-body"></div>
         </section>
 
+        <!-- Core Capabilities Grid -->
         <section class="wrap features" aria-label="Platform capabilities">
           <article class="feature-card">
             <div class="feature-icon" aria-hidden="true">
@@ -271,7 +482,7 @@
               </svg>
             </div>
             <h3>Global Source Analysis</h3>
-            <p>Find relevant reporting from multiple publishers and compare coverage of the submitted claim.</p>
+            <p>Retrieve relevant reporting from <strong>multiple publishers</strong> and rank coverage by semantic similarity.</p>
           </article>
 
           <article class="feature-card">
@@ -281,7 +492,7 @@
               </svg>
             </div>
             <h3>Evidence Comparison</h3>
-            <p>Identify supporting and contradicting evidence to provide a more balanced understanding.</p>
+            <p>Identify <strong>supporting</strong>, <strong>contradicting</strong>, and neutral passages for a balanced view.</p>
           </article>
 
           <article class="feature-card">
@@ -292,10 +503,11 @@
               </svg>
             </div>
             <h3>Source Transparency</h3>
-            <p>Provide publisher names, publication dates, article summaries and clickable links to original reporting.</p>
+            <p>Inspect <strong>publisher reliability</strong>, publication dates, excerpts, and clickable original links.</p>
           </article>
         </section>
 
+        <!-- How It Works Section -->
         <section class="wrap section-block how-it-works" id="how-it-works">
           <div class="section-head">
             <span class="section-eyebrow">Workflow</span>
@@ -313,7 +525,7 @@
               <div class="step-content">
                 <span class="step-num">01</span>
                 <h3>Submit Information</h3>
-                <p>Paste a news article URL or text.</p>
+                <p>Paste a <strong>headline, statement, excerpt, or news URL</strong> to start checking.</p>
               </div>
             </li>
 
@@ -328,7 +540,7 @@
               <div class="step-content">
                 <span class="step-num">02</span>
                 <h3>AI Analysis</h3>
-                <p>The NLP system identifies the central claim and retrieves relevant reporting.</p>
+                <p>Our NLP pipeline cleans the claim, retrieves news, and scores stance via <strong>NLI models</strong>.</p>
               </div>
             </li>
 
@@ -342,30 +554,31 @@
               <div class="step-content">
                 <span class="step-num">03</span>
                 <h3>Explore Evidence</h3>
-                <p>Compare articles, examine supporting and contradicting information, and independently assess credibility.</p>
+                <p>Review <strong>source articles side by side</strong> and independently assess credibility.</p>
               </div>
             </li>
           </ol>
         </section>
 
+        <!-- About & Methodology Section -->
         <section class="wrap section-block editorial-grid" aria-label="About and methodology">
           <article class="info-panel" id="about">
             <span class="section-eyebrow">Mission</span>
             <h2>About VeriFact</h2>
-            <p>VeriFact is built to encourage responsible information consumption and independent thinking. Misleading claims and out-of-context headlines spread rapidly online, while opaque "REAL" or "FAKE" labels offer little insight into why a claim should or should not be trusted.</p>
-            <p>Instead of acting as a black-box arbiter, VeriFact surfaces multi-publisher coverage, highlights supporting and contradicting passages, and connects readers directly with original reporting so everyone can evaluate the evidence transparently and help slow the spread of misinformation.</p>
+            <p>VeriFact encourages <strong>responsible information consumption</strong> and independent judgment. Misleading claims spread quickly online, while unexplained "REAL" or "FAKE" labels hide the evidence behind the verdict.</p>
+            <p>Instead of acting as a black-box arbiter, VeriFact surfaces multi-publisher coverage, groups <strong>supporting and contradicting</strong> reporting, and links directly to original sources so every reader can verify the facts transparently.</p>
           </article>
 
           <article class="info-panel" id="methodology">
             <span class="section-eyebrow">NLP Pipeline</span>
             <h2>Methodology</h2>
-            <p>When you submit a claim or article URL, the backend extracts the central statement and retrieves candidate articles from external news sources. Retrieved passages are ranked by semantic similarity using transformer embeddings and evaluated with Natural Language Inference (NLI) to estimate whether each source supports, contradicts, or remains neutral toward the claim.</p>
-            <p class="methodology-note"><strong>Important transparency note:</strong> Model predictions are probabilistic estimates, not verified facts. Outcomes depend on the reporting available at the time of search, and VeriFact intentionally presents uncertainty whenever evidence is mixed or insufficient.</p>
+            <p>Submitted claims are normalized to preserve negations, numbers, and dates, then matched against candidate news articles using <strong>sentence-transformer embeddings</strong> (cosine similarity) with redundancy filtering. Each snippet is evaluated via <strong>Natural Language Inference (NLI)</strong> and aggregated using publisher reliability and recency weighting into one of four verdicts: <strong>Supported</strong>, <strong>Contradicted</strong>, <strong>Conflicting Evidence</strong>, or <strong>Insufficient Evidence</strong>.</p>
+            <p class="methodology-note"><strong>Important transparency note:</strong> Model predictions are probabilistic estimates, not verified facts. Outcomes depend on available reporting at search time, and VeriFact explicitly surfaces uncertainty whenever evidence is conflicting or insufficient.</p>
           </article>
         </section>
       </div>
 
-      <!-- Verification History Page (Signed-in Users) -->
+      <!-- ==================== History View (Signed-in Users) ==================== -->
       <section id="history-view" class="wrap history-section" hidden aria-labelledby="history-heading">
         <div class="history-top">
           <div>
@@ -394,14 +607,14 @@
               <circle cx="11" cy="11" r="8"/>
               <path d="m21 21-4.35-4.35"/>
             </svg>
-            <input type="search" id="history-search" placeholder="Search saved claims, URLs or central claims…" aria-label="Search verification history">
+            <input type="search" id="history-search" placeholder="Search saved claims, URLs or summaries…" aria-label="Search verification history">
           </div>
 
           <div class="filter-pills" role="group" aria-label="Filter by assessment verdict">
             <button type="button" class="filter-pill is-active" data-filter="all">All</button>
             <button type="button" class="filter-pill" data-filter="ok">Supported</button>
             <button type="button" class="filter-pill" data-filter="bad">Contradicted</button>
-            <button type="button" class="filter-pill" data-filter="mix">Mixed</button>
+            <button type="button" class="filter-pill" data-filter="mix">Conflicting</button>
             <button type="button" class="filter-pill" data-filter="low">Insufficient</button>
           </div>
         </div>
@@ -410,6 +623,7 @@
       </section>
     </main>
 
+    <!-- Site Footer -->
     <footer class="site-footer">
       <div class="wrap footer-top">
         <div class="footer-brand">
@@ -427,19 +641,26 @@
           <a href="#home" data-view="verifier">Home</a>
           <a href="#about" data-view="verifier">About</a>
           <a href="#methodology" data-view="verifier">Methodology</a>
+          <button type="button" class="footer-link-btn" data-replay-intro>Replay Intro</button>
           <button type="button" class="footer-link-btn" data-dialog="privacy-dialog">Privacy Policy</button>
           <button type="button" class="footer-link-btn" data-dialog="contact-dialog">Contact</button>
         </nav>
       </div>
 
       <div class="wrap footer-bottom">
-        <p>© 2026 VeriFact. All rights reserved.</p>
+        <p>&copy; 2026 VeriFact. All rights reserved.</p>
         <p class="footer-meta">Evidence-first NLP news verification platform.</p>
       </div>
     </footer>
   </div>
 
-  <!-- Login / Create Account Popup -->
+  <!-- ======================================================================
+       4. Modal Dialogs
+       - #auth-dialog    : Guest Login / Create Account popup (unprefixed IDs)
+       - #account-dialog : Signed-in Account Profile popup
+       - #privacy-dialog : Privacy policy info
+       - #contact-dialog : Contact info
+       ====================================================================== -->
   <dialog id="auth-dialog" class="modal modal-auth" aria-labelledby="auth-dialog-title">
     <div class="modal-card">
       <div class="modal-head">
@@ -449,15 +670,15 @@
           </span>
           <div>
             <h3 id="auth-dialog-title">VeriFact Account</h3>
-            <p class="modal-sub">Sign in or create an account to keep your verification history.</p>
+            <p class="modal-sub">Sign in or create an account to save your verification history.</p>
           </div>
         </div>
         <button type="button" class="modal-close" data-close-dialog aria-label="Close dialog">&times;</button>
       </div>
 
       <div class="auth-tabs" role="tablist" aria-label="Account authentication">
-        <button type="button" role="tab" id="auth-tab-login" class="auth-tab" aria-selected="true" aria-controls="auth-panel-login">Login</button>
-        <button type="button" role="tab" id="auth-tab-register" class="auth-tab" aria-selected="false" aria-controls="auth-panel-register" tabindex="-1">Create Account</button>
+        <button type="button" role="tab" id="auth-tab-login" class="auth-tab" aria-selected="true" aria-controls="auth-login-form">Login</button>
+        <button type="button" role="tab" id="auth-tab-register" class="auth-tab" aria-selected="false" aria-controls="auth-register-form" tabindex="-1">Create Account</button>
       </div>
 
       <form id="auth-login-form" class="auth-form" role="tabpanel" aria-labelledby="auth-tab-login" novalidate>
@@ -477,8 +698,7 @@
         <p id="login-feedback" class="form-feedback" role="alert"></p>
 
         <div class="auth-submit-stack">
-          <button type="submit" class="btn-verify auth-submit-btn">Login &amp; Open VeriFact</button>
-          <button type="button" id="auth-guest-fallback" class="btn-secondary auth-guest-btn">Continue without Login</button>
+          <button type="submit" class="btn-verify auth-submit-btn">Login &amp; Save History</button>
         </div>
       </form>
 
@@ -518,7 +738,6 @@
     </div>
   </dialog>
 
-  <!-- Signed-In Account Info Popup -->
   <dialog id="account-dialog" class="modal modal-auth" aria-labelledby="account-dialog-title">
     <div class="modal-card">
       <div class="modal-head">
@@ -535,7 +754,6 @@
     </div>
   </dialog>
 
-  <!-- Privacy & Contact Dialogs -->
   <dialog id="privacy-dialog" class="modal" aria-labelledby="privacy-dialog-title">
     <div class="modal-card">
       <div class="modal-head">
@@ -562,6 +780,8 @@
     </div>
   </dialog>
 
+  <!-- Load intro.js BEFORE app.js so window.VeriFactIntro exists when app.js boots -->
+  <script src="intro.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

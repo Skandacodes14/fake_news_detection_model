@@ -1,6 +1,18 @@
-// VeriFact frontend — Entry Gate, Local Accounts, Verification History,
-// and FastAPI NLP backend integration (GET /health, POST /verify).
+// ============================================================================
+// app.js — VeriFact Frontend Controller
+// Handles:
+//   - Boot sequence (Intro -> Entry Screen or restored session)
+//   - Full-page Login / Create Account (#entry-screen) AND Guest Modal (#auth-dialog)
+//   - Local browser accounts & per-user verification history (localStorage)
+//   - Dark/Light theme toggle synced across all screens via CSS tokens
+//   - Mobile navigation drawer, Privacy/Contact/Account dialogs
+//   - FastAPI backend integration (GET /health and POST /verify)
+//   - Evidence report rendering with safe DOM APIs (no innerHTML injection)
+// ============================================================================
+
+// Update this URL if your FastAPI backend runs on a different host or port.
 const API_BASE = "http://127.0.0.1:8000";
+const DEFAULT_MAX_SOURCES = 10; // Backend VerifyRequest accepts 1..20
 
 const STORAGE_KEYS = {
   theme: "verifact-theme",
@@ -10,8 +22,10 @@ const STORAGE_KEYS = {
   sessionUser: "verifact-session-user",
 };
 
+// Shorthand helper for document.getElementById
 const $ = (id) => document.getElementById(id);
 
+// Helper to create DOM elements safely using textContent (prevents XSS)
 function createEl(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -19,23 +33,50 @@ function createEl(tag, className, text) {
   return node;
 }
 
+// Re-triggers the subtle fade/lift entrance animation on view switches
+function triggerViewReveal(el) {
+  if (!el) return;
+  el.classList.remove("view-reveal");
+  void el.offsetWidth;
+  el.classList.add("view-reveal");
+}
+
+// Format a 0..1 float score as a percentage string (e.g., 0.87 -> "87%")
 function formatPct(value) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") {
+    return "N/A";
+  }
   const num = Number(value);
   if (!Number.isFinite(num)) return "N/A";
   const clamped = Math.max(0, Math.min(1, num));
   return Math.round(clamped * 100) + "%";
 }
 
+// Format ISO timestamp for verification history cards
 function formatDateTime(isoString) {
   try {
     const date = new Date(isoString);
     if (Number.isNaN(date.getTime())) return "Unknown date";
-    return date.toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
+    return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   } catch (e) {
     return "Unknown date";
+  }
+}
+
+// Format article publication date while avoiding UTC off-by-one shifts on YYYY-MM-DD
+function formatArticleDate(rawDate) {
+  if (!rawDate) return "";
+  const str = String(rawDate).trim();
+  if (!str) return "";
+  const bareMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+  try {
+    const date = bareMatch
+      ? new Date(Number(bareMatch[1]), Number(bareMatch[2]) - 1, Number(bareMatch[3]))
+      : new Date(str);
+    if (Number.isNaN(date.getTime())) return str;
+    return date.toLocaleDateString(undefined, { dateStyle: "medium" });
+  } catch (e) {
+    return str;
   }
 }
 
@@ -49,22 +90,37 @@ function formatMemberDate(isoString) {
   }
 }
 
+// Map backend verdict strings to [display label, CSS tone class]
 const VERDICT_MAP = {
-  "supported": ["Supported by available evidence", "ok"],
-  "supported by available evidence": ["Supported by available evidence", "ok"],
-  "contradicted": ["Contradicted by available evidence", "bad"],
-  "contradicted by available evidence": ["Contradicted by available evidence", "bad"],
-  "conflicting evidence": ["Mixed evidence", "mix"],
-  "mixed evidence": ["Mixed evidence", "mix"],
-  "insufficient evidence": ["Insufficient evidence", "low"],
+  "supported": ["Supported", "ok"],
+  "supported by available evidence": ["Supported", "ok"],
+  "contradicted": ["Contradicted", "bad"],
+  "contradicted by available evidence": ["Contradicted", "bad"],
+  "conflicting evidence": ["Conflicting Evidence", "mix"],
+  "mixed evidence": ["Conflicting Evidence", "mix"],
+  "insufficient evidence": ["Insufficient Evidence", "low"],
+};
+
+const STANCE_LABELS = {
+  entailment: "Supports claim",
+  contradiction: "Contradicts claim",
+  neutral: "Neutral context",
 };
 
 function resolveAssessment(verdict) {
   const key = String(verdict || "").trim().toLowerCase();
-  return VERDICT_MAP[key] || ["Insufficient evidence", "low"];
+  return VERDICT_MAP[key] || ["Insufficient Evidence", "low"];
 }
 
-/* ---------- Storage Helpers ---------- */
+function normalizeStance(rawStance) {
+  const key = String(rawStance || "neutral").trim().toLowerCase();
+  if (key === "entailment" || key === "contradiction") return key;
+  return "neutral";
+}
+
+// ----------------------------------------------------------------------------
+// Storage Helpers (wrapped in try/catch so file:/// or strict privacy still works)
+// ----------------------------------------------------------------------------
 function readJsonStorage(storage, key, fallback) {
   try {
     const raw = storage.getItem(key);
@@ -88,7 +144,7 @@ function safeSetSession(key, value) {
     if (value === null) sessionStorage.removeItem(key);
     else sessionStorage.setItem(key, value);
   } catch (e) {
-    /* sessionStorage blocked */
+    /* sessionStorage unavailable */
   }
 }
 
@@ -100,6 +156,8 @@ function safeGetSession(key) {
   }
 }
 
+// Hashes passwords with Web Crypto SHA-256 when available (http://localhost / https://)
+// and falls back to a deterministic JS hash when opened via file://.
 async function hashPassword(password, salt) {
   const input = salt + "::" + password;
   if (window.crypto && window.crypto.subtle && typeof TextEncoder !== "undefined") {
@@ -111,7 +169,7 @@ async function hashPassword(password, salt) {
         .join("");
       return "sha256:" + hex;
     } catch (e) {
-      /* fall through to deterministic JS fallback */
+      /* fall through to deterministic fallback */
     }
   }
   let h1 = 0x811c9dc5;
@@ -124,16 +182,20 @@ async function hashPassword(password, salt) {
   return "fb:" + (h1 >>> 0).toString(16) + "-" + (h2 >>> 0).toString(16);
 }
 
-/* ---------- Application State ---------- */
-let currentUser = null; // null = Guest, object = signed-in user record
-let activeAppView = "verifier"; // "verifier" | "history"
-let activeHistoryFilter = "all";
+// ----------------------------------------------------------------------------
+// Runtime State
+// ----------------------------------------------------------------------------
+let currentUser = null;          // null = Guest, object = signed-in user
+let activeAppView = "verifier";  // "verifier" | "history"
+let activeHistoryFilter = "all"; // "all" | "ok" | "bad" | "mix" | "low"
 let backendReady = false;
 let backendCheckedOnce = false;
 let backendReason = "Start the FastAPI backend to verify news URLs and claims.";
 let clearConfirmTimer = null;
 
-/* ---------- Theme Toggle (Synced Across Entry & Header) ---------- */
+// ----------------------------------------------------------------------------
+// Theme Toggle (controls data-theme="light" | "dark" on <html>)
+// ----------------------------------------------------------------------------
 const themeButtons = document.querySelectorAll("[data-theme-toggle]");
 
 function syncThemeButtons() {
@@ -151,7 +213,7 @@ themeButtons.forEach((btn) => {
     try {
       localStorage.setItem(STORAGE_KEYS.theme, next);
     } catch (e) {
-      /* localStorage blocked; runtime theme still applies */
+      /* ignore storage restrictions */
     }
     syncThemeButtons();
   });
@@ -159,7 +221,9 @@ themeButtons.forEach((btn) => {
 
 syncThemeButtons();
 
-/* ---------- Modals ---------- */
+// ----------------------------------------------------------------------------
+// Modal Dialog Helpers
+// ----------------------------------------------------------------------------
 function openDialog(dialogId) {
   const dialog = $(dialogId);
   if (!dialog) return;
@@ -179,6 +243,10 @@ function closeDialog(dialog) {
   }
 }
 
+function closeAllDialogs() {
+  document.querySelectorAll("dialog.modal").forEach((d) => closeDialog(d));
+}
+
 document.querySelectorAll("[data-dialog]").forEach((trigger) => {
   trigger.addEventListener("click", () => openDialog(trigger.getAttribute("data-dialog")));
 });
@@ -187,11 +255,25 @@ document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
   btn.addEventListener("click", () => closeDialog(btn.closest("dialog")));
 });
 
+// Close modal when clicking the dim backdrop outside .modal-card
 document.querySelectorAll("dialog.modal").forEach((dialog) => {
   dialog.addEventListener("click", (e) => {
     if (e.target === dialog) closeDialog(dialog);
   });
 });
+
+// ----------------------------------------------------------------------------
+// Password Show / Hide Buttons
+// ----------------------------------------------------------------------------
+function resetPasswordToggles(scopeEl) {
+  const root = scopeEl || document;
+  root.querySelectorAll(".toggle-pw").forEach((btn) => {
+    const input = $(btn.getAttribute("data-toggle-pw"));
+    if (input) input.type = "password";
+    btn.textContent = "Show";
+    btn.setAttribute("aria-label", "Show password");
+  });
+}
 
 document.querySelectorAll(".toggle-pw").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -204,45 +286,9 @@ document.querySelectorAll(".toggle-pw").forEach((btn) => {
   });
 });
 
-/* ---------- Auth Modal Tabs ---------- */
-const AUTH_TABS = ["login", "register"];
-
-function selectAuthTab(mode) {
-  AUTH_TABS.forEach((tab) => {
-    const selected = tab === mode;
-    const tabBtn = $("auth-tab-" + tab);
-    tabBtn.setAttribute("aria-selected", String(selected));
-    tabBtn.tabIndex = selected ? 0 : -1;
-    $("auth-" + tab + "-form").hidden = !selected;
-  });
-  $("login-feedback").textContent = "";
-  $("register-feedback").textContent = "";
-}
-
-AUTH_TABS.forEach((tab, idx) => {
-  const btn = $("auth-tab-" + tab);
-  btn.addEventListener("click", () => selectAuthTab(tab));
-  btn.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    e.preventDefault();
-    const next = AUTH_TABS[(idx + (e.key === "ArrowRight" ? 1 : AUTH_TABS.length - 1)) % AUTH_TABS.length];
-    selectAuthTab(next);
-    $("auth-tab-" + next).focus();
-  });
-});
-
-function openAuthModal(defaultTab) {
-  selectAuthTab(defaultTab || "login");
-  const guestFallback = $("auth-guest-fallback");
-  if (guestFallback) {
-    guestFallback.hidden = !$("app-shell").hidden;
-  }
-  openDialog("auth-dialog");
-  const focusTarget = defaultTab === "register" ? $("reg-username") : $("login-username");
-  if (focusTarget) focusTarget.focus();
-}
-
-/* ---------- User & History Persistence ---------- */
+// ----------------------------------------------------------------------------
+// Local Users & Verification History
+// ----------------------------------------------------------------------------
 function getUsersMap() {
   return readJsonStorage(localStorage, STORAGE_KEYS.users, {});
 }
@@ -264,15 +310,14 @@ function saveUserHistory(username, entries) {
 function recordVerificationHistory(inputType, submittedInput, result) {
   if (!currentUser) return;
   const entries = getUserHistory(currentUser.username);
-  const entry = {
+  entries.unshift({
     id: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
     timestamp: new Date().toISOString(),
     inputType,
     submittedInput,
     result,
-  };
-  entries.unshift(entry);
-  if (entries.length > 100) entries.length = 100;
+  });
+  if (entries.length > 100) entries.length = 100; // Cap saved list at 100 items
   saveUserHistory(currentUser.username, entries);
   updateAccountChrome();
 }
@@ -284,6 +329,250 @@ function getInitials(user) {
   return source.slice(0, 2).toUpperCase();
 }
 
+// ----------------------------------------------------------------------------
+// Reusable Auth Controller (wires BOTH #entry-screen and #auth-dialog)
+// ----------------------------------------------------------------------------
+function setupAuthController(config) {
+  const loginTab = $(config.loginTabId);
+  const registerTab = $(config.registerTabId);
+  const loginForm = $(config.loginFormId);
+  const registerForm = $(config.registerFormId);
+  const loginFeedback = $(config.loginFeedbackId);
+  const registerFeedback = $(config.registerFeedbackId);
+  const loginUsername = $(config.loginUsernameId);
+  const loginPassword = $(config.loginPasswordId);
+  const regUsername = $(config.regUsernameId);
+  const regName = $(config.regNameId);
+  const regEmail = $(config.regEmailId);
+  const regPassword = $(config.regPasswordId);
+
+  const tabs = [
+    { mode: "login", btn: loginTab, form: loginForm, focusEl: loginUsername },
+    { mode: "register", btn: registerTab, form: registerForm, focusEl: regUsername },
+  ];
+
+  let activeMode = "login";
+
+  function clearFeedback() {
+    if (loginFeedback) loginFeedback.textContent = "";
+    if (registerFeedback) registerFeedback.textContent = "";
+  }
+
+  function selectTab(mode) {
+    activeMode = mode === "register" ? "register" : "login";
+    tabs.forEach(({ mode: m, btn, form }) => {
+      const selected = m === activeMode;
+      if (btn) {
+        btn.setAttribute("aria-selected", String(selected));
+        btn.tabIndex = selected ? 0 : -1;
+      }
+      if (form) form.hidden = !selected;
+    });
+    clearFeedback();
+    if (loginForm) resetPasswordToggles(loginForm);
+    if (registerForm) resetPasswordToggles(registerForm);
+  }
+
+  function reset() {
+    if (loginForm) loginForm.reset();
+    if (registerForm) registerForm.reset();
+    clearFeedback();
+    if (loginForm) resetPasswordToggles(loginForm);
+    if (registerForm) resetPasswordToggles(registerForm);
+  }
+
+  function focusActive() {
+    const entry = tabs.find((t) => t.mode === activeMode);
+    if (entry && entry.focusEl) entry.focusEl.focus();
+  }
+
+  // Click and keyboard Left/Right switching between Login / Create Account tabs
+  tabs.forEach((tab, idx) => {
+    if (!tab.btn) return;
+    tab.btn.addEventListener("click", () => selectTab(tab.mode));
+    tab.btn.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const next = tabs[(idx + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      selectTab(next.mode);
+      if (next.btn) next.btn.focus();
+    });
+  });
+
+  // Handle Login submit
+  if (loginForm) {
+    loginForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (loginFeedback) loginFeedback.textContent = "";
+
+      const usernameInput = loginUsername ? loginUsername.value.trim() : "";
+      const passwordInput = loginPassword ? loginPassword.value : "";
+
+      if (!usernameInput || !passwordInput) {
+        if (loginFeedback) {
+          loginFeedback.textContent = "Please enter both your username and password.";
+        }
+        return;
+      }
+
+      const users = getUsersMap();
+      const record = users[usernameInput.toLowerCase()];
+      if (!record) {
+        if (loginFeedback) {
+          loginFeedback.textContent =
+            "No account found with that username. Switch to Create Account to register.";
+        }
+        return;
+      }
+
+      const candidateHash = await hashPassword(passwordInput, record.username.toLowerCase());
+      if (candidateHash !== record.passwordHash) {
+        if (loginFeedback) {
+          loginFeedback.textContent = "Incorrect password. Please try again.";
+        }
+        if (loginPassword) loginPassword.focus();
+        return;
+      }
+
+      reset();
+      if (typeof config.onSuccess === "function") config.onSuccess(record);
+    });
+  }
+
+  // Handle Registration submit
+  if (registerForm) {
+    registerForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (registerFeedback) registerFeedback.textContent = "";
+
+      const username = regUsername ? regUsername.value.trim() : "";
+      const displayName = regName ? regName.value.trim() : "";
+      const email = regEmail ? regEmail.value.trim() : "";
+      const password = regPassword ? regPassword.value : "";
+
+      if (!/^[a-zA-Z0-9_.-]{3,24}$/.test(username)) {
+        if (registerFeedback) {
+          registerFeedback.textContent =
+            "Username must be 3–24 characters using letters, numbers, underscores, dots, or hyphens.";
+        }
+        if (regUsername) regUsername.focus();
+        return;
+      }
+
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        if (registerFeedback) {
+          registerFeedback.textContent =
+            "Please enter a valid email address or leave the email field blank.";
+        }
+        if (regEmail) regEmail.focus();
+        return;
+      }
+
+      if (password.length < 6) {
+        if (registerFeedback) {
+          registerFeedback.textContent = "Password must be at least 6 characters long.";
+        }
+        if (regPassword) regPassword.focus();
+        return;
+      }
+
+      const key = username.toLowerCase();
+      const users = getUsersMap();
+      if (users[key]) {
+        if (registerFeedback) {
+          registerFeedback.textContent =
+            "That username already exists. Please sign in or choose a different username.";
+        }
+        if (regUsername) regUsername.focus();
+        return;
+      }
+
+      const passwordHash = await hashPassword(password, key);
+      const newUser = {
+        username,
+        displayName: displayName || username,
+        email,
+        createdAt: new Date().toISOString(),
+        passwordHash,
+      };
+
+      users[key] = newUser;
+      if (!saveUsersMap(users)) {
+        if (registerFeedback) {
+          registerFeedback.textContent = "Unable to save account in browser storage.";
+        }
+        return;
+      }
+
+      reset();
+      if (typeof config.onSuccess === "function") config.onSuccess(newUser);
+    });
+  }
+
+  return { selectTab, reset, focusActive };
+}
+
+// Instance 1: Full-page Login / Create Account screen (#entry-screen)
+const entryAuth = setupAuthController({
+  loginTabId: "entry-tab-login",
+  registerTabId: "entry-tab-register",
+  loginFormId: "entry-login-form",
+  registerFormId: "entry-register-form",
+  loginFeedbackId: "entry-login-feedback",
+  registerFeedbackId: "entry-register-feedback",
+  loginUsernameId: "entry-login-username",
+  loginPasswordId: "entry-login-password",
+  regUsernameId: "entry-reg-username",
+  regNameId: "entry-reg-name",
+  regEmailId: "entry-reg-email",
+  regPasswordId: "entry-reg-password",
+  onSuccess: (user) => enterWorkspace(user, { preserveView: false }),
+});
+
+// Instance 2: Guest popup modal (#auth-dialog) opened from Header while browsing as Guest
+const modalAuth = setupAuthController({
+  loginTabId: "auth-tab-login",
+  registerTabId: "auth-tab-register",
+  loginFormId: "auth-login-form",
+  registerFormId: "auth-register-form",
+  loginFeedbackId: "login-feedback",
+  registerFeedbackId: "register-feedback",
+  loginUsernameId: "login-username",
+  loginPasswordId: "login-password",
+  regUsernameId: "reg-username",
+  regNameId: "reg-name",
+  regEmailId: "reg-email",
+  regPasswordId: "reg-password",
+  onSuccess: (user) => {
+    closeDialog($("auth-dialog"));
+    // Keep any currently open report on screen when upgrading from Guest to Member
+    enterWorkspace(user, { preserveView: true });
+  },
+});
+
+if ($("auth-dialog")) {
+  $("auth-dialog").addEventListener("close", () => modalAuth.reset());
+}
+
+function openAuthModal(defaultTab) {
+  modalAuth.selectTab(defaultTab || "login");
+  openDialog("auth-dialog");
+  modalAuth.focusActive();
+}
+
+function openEntryScreen(defaultTab, shouldFocus) {
+  closeMobileNav();
+  closeAllDialogs();
+  entryAuth.selectTab(defaultTab || "login");
+  if ($("app-shell")) $("app-shell").hidden = true;
+  if ($("entry-screen")) $("entry-screen").hidden = false;
+  window.scrollTo({ top: 0, behavior: "auto" });
+  if (shouldFocus) entryAuth.focusActive();
+}
+
+// ----------------------------------------------------------------------------
+// Header Account State & View Routing
+// ----------------------------------------------------------------------------
 function updateAccountChrome() {
   const navHistoryBtn = $("nav-history-btn");
   const historyBadge = $("history-count-badge");
@@ -292,10 +581,12 @@ function updateAccountChrome() {
   const loginIcon = $("login-icon");
   const loginLabel = $("login-btn-label");
 
+  if (!loginBtn || !avatar || !loginIcon || !loginLabel) return;
+
   if (currentUser) {
     const count = getUserHistory(currentUser.username).length;
-    navHistoryBtn.hidden = false;
-    historyBadge.textContent = String(count);
+    if (navHistoryBtn) navHistoryBtn.hidden = false;
+    if (historyBadge) historyBadge.textContent = String(count);
 
     avatar.textContent = getInitials(currentUser);
     avatar.hidden = false;
@@ -303,8 +594,10 @@ function updateAccountChrome() {
     loginLabel.textContent = currentUser.username;
     loginBtn.setAttribute("aria-label", "Account info for " + currentUser.username);
   } else {
-    navHistoryBtn.hidden = true;
-    navHistoryBtn.classList.remove("is-active");
+    if (navHistoryBtn) {
+      navHistoryBtn.hidden = true;
+      navHistoryBtn.classList.remove("is-active");
+    }
     avatar.hidden = true;
     loginIcon.style.display = "";
     loginLabel.textContent = "Login";
@@ -312,8 +605,10 @@ function updateAccountChrome() {
   }
 }
 
-/* ---------- Entry Screen & View Routing ---------- */
-function enterWorkspace(userOrNull) {
+function enterWorkspace(userOrNull, options) {
+  const preserveView = Boolean(options && options.preserveView);
+  const comingFromEntry = $("entry-screen") && !$("entry-screen").hidden;
+
   currentUser = userOrNull;
   if (userOrNull) {
     safeSetSession(STORAGE_KEYS.sessionMode, "auth");
@@ -323,29 +618,55 @@ function enterWorkspace(userOrNull) {
     safeSetSession(STORAGE_KEYS.sessionUser, null);
   }
 
-  $("entry-screen").hidden = true;
-  $("app-shell").hidden = false;
+  if ($("entry-screen")) $("entry-screen").hidden = true;
+  if ($("app-shell")) $("app-shell").hidden = false;
   updateAccountChrome();
-  switchAppView("verifier");
 
-  if (!backendCheckedOnce) {
+  if (!preserveView) {
+    switchAppView("verifier");
+    if (comingFromEntry) {
+      triggerViewReveal($("verifier-view"));
+    }
+  }
+
+  if (!backendCheckedOnce || !backendReady) {
     backendCheckedOnce = true;
     checkBackend();
   }
 }
 
+function resetHistoryFiltersUI() {
+  activeHistoryFilter = "all";
+  if ($("history-search")) $("history-search").value = "";
+  document.querySelectorAll(".filter-pill").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.getAttribute("data-filter") === "all");
+  });
+}
+
 function returnToEntryScreen() {
   currentUser = null;
+  backendCheckedOnce = false;
   safeSetSession(STORAGE_KEYS.sessionMode, null);
   safeSetSession(STORAGE_KEYS.sessionUser, null);
+
   closeMobileNav();
-  $("results").hidden = true;
-  $("results-body").replaceChildren();
+  closeAllDialogs();
+  resetClearButtonState();
+  resetHistoryFiltersUI();
+
+  if ($("url-input")) $("url-input").value = "";
+  if ($("claim-input")) $("claim-input").value = "";
+  updateCharCount();
+  selectTab("url");
+
+  if ($("results")) $("results").hidden = true;
+  if ($("results-body")) $("results-body").replaceChildren();
   clearMessages();
-  $("app-shell").hidden = true;
-  $("entry-screen").hidden = false;
+  entryAuth.reset();
+  modalAuth.reset();
   updateAccountChrome();
-  window.scrollTo({ top: 0, behavior: "auto" });
+
+  openEntryScreen("login", true);
 }
 
 function switchAppView(viewName, scrollTarget) {
@@ -357,9 +678,9 @@ function switchAppView(viewName, scrollTarget) {
   activeAppView = viewName === "history" ? "history" : "verifier";
   const showHistory = activeAppView === "history";
 
-  $("verifier-view").hidden = showHistory;
-  $("history-view").hidden = !showHistory;
-  $("nav-history-btn").classList.toggle("is-active", showHistory);
+  if ($("verifier-view")) $("verifier-view").hidden = showHistory;
+  if ($("history-view")) $("history-view").hidden = !showHistory;
+  if ($("nav-history-btn")) $("nav-history-btn").classList.toggle("is-active", showHistory);
   closeMobileNav();
 
   if (showHistory) {
@@ -371,26 +692,40 @@ function switchAppView(viewName, scrollTarget) {
   }
 }
 
-/* Entry Buttons */
-$("entry-login-btn").addEventListener("click", () => openAuthModal("login"));
-$("entry-guest-btn").addEventListener("click", () => enterWorkspace(null));
-$("auth-guest-fallback").addEventListener("click", () => {
-  closeDialog($("auth-dialog"));
-  enterWorkspace(null);
-});
+// Guest entry button on #entry-screen
+if ($("entry-guest-btn")) {
+  $("entry-guest-btn").addEventListener("click", () => {
+    enterWorkspace(null, { preserveView: false });
+  });
+}
 
-/* Header Login / Account Info Button */
-$("login-btn").addEventListener("click", () => {
-  if (currentUser) {
-    renderAccountDialog();
-    openDialog("account-dialog");
-  } else {
-    openAuthModal("login");
+// Header Login / Account button
+if ($("login-btn")) {
+  $("login-btn").addEventListener("click", () => {
+    if (currentUser) {
+      renderAccountDialog();
+      openDialog("account-dialog");
+    } else {
+      openAuthModal("login");
+    }
+  });
+}
+
+// Replay intro button handler (works from entry screen, header, and footer)
+function replayIntroSequence() {
+  closeMobileNav();
+  closeAllDialogs();
+  if (window.VeriFactIntro && typeof window.VeriFactIntro.play === "function") {
+    window.VeriFactIntro.play({ onComplete: () => {} });
   }
+}
+
+document.querySelectorAll("[data-replay-intro]").forEach((btn) => {
+  btn.addEventListener("click", replayIntroSequence);
 });
 
-/* Navigation Links & History Navigation */
-document.querySelectorAll('a[data-view="verifier"]').forEach((link) => {
+// Keep header, footer, and brand logo links synced with active view
+document.querySelectorAll('[data-view="verifier"]').forEach((link) => {
   link.addEventListener("click", (e) => {
     const href = link.getAttribute("href");
     if (activeAppView !== "verifier") {
@@ -402,110 +737,29 @@ document.querySelectorAll('a[data-view="verifier"]').forEach((link) => {
   });
 });
 
-$("nav-history-btn").addEventListener("click", () => switchAppView("history"));
-$("back-to-verifier-btn").addEventListener("click", () => switchAppView("verifier", "#home"));
-$("history-account-btn").addEventListener("click", () => {
-  renderAccountDialog();
-  openDialog("account-dialog");
-});
+if ($("nav-history-btn")) {
+  $("nav-history-btn").addEventListener("click", () => switchAppView("history"));
+}
+if ($("back-to-verifier-btn")) {
+  $("back-to-verifier-btn").addEventListener("click", () => switchAppView("verifier", "#home"));
+}
+if ($("history-account-btn")) {
+  $("history-account-btn").addEventListener("click", () => {
+    renderAccountDialog();
+    openDialog("account-dialog");
+  });
+}
 
-/* ---------- Auth Forms (Login & Create Account) ---------- */
-$("auth-login-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const feedback = $("login-feedback");
-  feedback.textContent = "";
-
-  const usernameInput = $("login-username").value.trim();
-  const passwordInput = $("login-password").value;
-
-  if (!usernameInput || !passwordInput) {
-    feedback.textContent = "Please enter both your username and password.";
-    return;
-  }
-
-  const users = getUsersMap();
-  const record = users[usernameInput.toLowerCase()];
-  if (!record) {
-    feedback.textContent = "No account found with that username. Switch to Create Account to register.";
-    return;
-  }
-
-  const candidateHash = await hashPassword(passwordInput, record.username.toLowerCase());
-  if (candidateHash !== record.passwordHash) {
-    feedback.textContent = "Incorrect password. Please try again.";
-    $("login-password").focus();
-    return;
-  }
-
-  $("auth-login-form").reset();
-  closeDialog($("auth-dialog"));
-  enterWorkspace(record);
-});
-
-$("auth-register-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const feedback = $("register-feedback");
-  feedback.textContent = "";
-
-  const username = $("reg-username").value.trim();
-  const displayName = $("reg-name").value.trim();
-  const email = $("reg-email").value.trim();
-  const password = $("reg-password").value;
-
-  if (!/^[a-zA-Z0-9_.-]{3,24}$/.test(username)) {
-    feedback.textContent = "Username must be 3–24 characters using letters, numbers, underscores, dots, or hyphens.";
-    $("reg-username").focus();
-    return;
-  }
-
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    feedback.textContent = "Please enter a valid email address or leave the email field blank.";
-    $("reg-email").focus();
-    return;
-  }
-
-  if (password.length < 6) {
-    feedback.textContent = "Password must be at least 6 characters long.";
-    $("reg-password").focus();
-    return;
-  }
-
-  const key = username.toLowerCase();
-  const users = getUsersMap();
-  if (users[key]) {
-    feedback.textContent = "That username already exists. Please sign in or choose a different username.";
-    $("reg-username").focus();
-    return;
-  }
-
-  const passwordHash = await hashPassword(password, key);
-  const newUser = {
-    username,
-    displayName: displayName || username,
-    email,
-    createdAt: new Date().toISOString(),
-    passwordHash,
-  };
-
-  users[key] = newUser;
-  if (!saveUsersMap(users)) {
-    feedback.textContent = "Unable to save account in browser storage.";
-    return;
-  }
-
-  $("auth-register-form").reset();
-  closeDialog($("auth-dialog"));
-  enterWorkspace(newUser);
-});
-
-/* ---------- Account Info Modal ---------- */
+// ----------------------------------------------------------------------------
+// Account Profile Dialog
+// ----------------------------------------------------------------------------
 function renderAccountDialog() {
   if (!currentUser) return;
   const box = $("account-profile-box");
+  if (!box) return;
   box.replaceChildren();
 
   const history = getUserHistory(currentUser.username);
-
   const headerCard = createEl("div", "account-header-card");
   headerCard.append(createEl("div", "account-avatar-lg", getInitials(currentUser)));
 
@@ -534,19 +788,26 @@ function renderAccountDialog() {
   box.append(headerCard, list);
 }
 
-$("account-open-history").addEventListener("click", () => {
-  closeDialog($("account-dialog"));
-  switchAppView("history");
-});
+if ($("account-open-history")) {
+  $("account-open-history").addEventListener("click", () => {
+    closeDialog($("account-dialog"));
+    switchAppView("history");
+  });
+}
 
-$("account-logout-btn").addEventListener("click", () => {
-  closeDialog($("account-dialog"));
-  returnToEntryScreen();
-});
+if ($("account-logout-btn")) {
+  $("account-logout-btn").addEventListener("click", () => {
+    closeDialog($("account-dialog"));
+    returnToEntryScreen();
+  });
+}
 
-/* ---------- History Page Rendering & Controls ---------- */
+// ----------------------------------------------------------------------------
+// History Page Rendering & Filters
+// ----------------------------------------------------------------------------
 function resetClearButtonState() {
   const clearBtn = $("clear-history-btn");
+  if (!clearBtn) return;
   clearBtn.dataset.armed = "false";
   clearBtn.textContent = "Clear History";
   if (clearConfirmTimer) {
@@ -561,11 +822,11 @@ function renderHistoryPage() {
   const summaryBar = $("history-summary-bar");
   const listEl = $("history-list");
   const clearBtn = $("clear-history-btn");
+  if (!summaryBar || !listEl || !clearBtn) return;
 
   clearBtn.hidden = allEntries.length === 0;
   resetClearButtonState();
 
-  // Summary breakdown
   const counts = { ok: 0, bad: 0, mix: 0, low: 0 };
   allEntries.forEach((item) => {
     const [, tone] = resolveAssessment(item.result && item.result.verdict);
@@ -573,27 +834,26 @@ function renderHistoryPage() {
   });
 
   summaryBar.replaceChildren();
-  const stats = [
+  [
     ["Signed In As", "@" + currentUser.username],
     ["Total Verified", String(allEntries.length)],
     ["Supported", String(counts.ok)],
     ["Contradicted", String(counts.bad)],
-    ["Mixed / Insufficient", String(counts.mix + counts.low)],
-  ];
-  stats.forEach(([label, value]) => {
+    ["Conflicting / Insufficient", String(counts.mix + counts.low)],
+  ].forEach(([label, value]) => {
     const stat = createEl("div", "summary-stat");
     stat.append(createEl("small", "", label), createEl("strong", "", value));
     summaryBar.append(stat);
   });
 
-  // Apply search + verdict filter
-  const query = ($("history-search").value || "").trim().toLowerCase();
+  const query = ($("history-search") ? $("history-search").value : "").trim().toLowerCase();
   const filtered = allEntries.filter((entry) => {
     const [, tone] = resolveAssessment(entry.result && entry.result.verdict);
     if (activeHistoryFilter !== "all" && tone !== activeHistoryFilter) return false;
     if (!query) return true;
     const haystack = [
       entry.submittedInput,
+      entry.result && entry.result.claim,
       entry.result && entry.result.central_claim,
       entry.result && entry.result.summary,
     ]
@@ -638,7 +898,6 @@ function renderHistoryPage() {
     const sourcesCount = Array.isArray(res.sources) ? res.sources.length : 0;
 
     const card = createEl("article", "history-card " + tone);
-
     const head = createEl("div", "history-card-head");
     const badges = createEl("div", "history-badges");
     badges.append(
@@ -653,14 +912,14 @@ function renderHistoryPage() {
     const central = createEl(
       "p",
       "history-central",
-      "Central claim: " + (res.central_claim || res.claim || entry.submittedInput)
+      "Normalized claim: " + (res.claim || res.central_claim || entry.submittedInput)
     );
 
     const actions = createEl("div", "history-card-actions");
-
     const viewBtn = createEl("button", "read-article-btn", "View Full Report");
     viewBtn.type = "button";
     viewBtn.addEventListener("click", () => {
+      clearMessages();
       switchAppView("verifier");
       renderResults(res, entry.submittedInput);
     });
@@ -671,10 +930,10 @@ function renderHistoryPage() {
       switchAppView("verifier", "#home");
       const targetTab = entry.inputType === "url" ? "url" : "text";
       selectTab(targetTab);
-      if (targetTab === "url") {
+      if (targetTab === "url" && urlInput) {
         urlInput.value = entry.submittedInput;
         urlInput.focus();
-      } else {
+      } else if (claimInput) {
         claimInput.value = entry.submittedInput;
         updateCharCount();
         claimInput.focus();
@@ -696,7 +955,9 @@ function renderHistoryPage() {
   });
 }
 
-$("history-search").addEventListener("input", () => renderHistoryPage());
+if ($("history-search")) {
+  $("history-search").addEventListener("input", () => renderHistoryPage());
+}
 
 document.querySelectorAll(".filter-pill").forEach((pill) => {
   pill.addEventListener("click", () => {
@@ -708,54 +969,65 @@ document.querySelectorAll(".filter-pill").forEach((pill) => {
   });
 });
 
-$("clear-history-btn").addEventListener("click", () => {
-  if (!currentUser) return;
-  const clearBtn = $("clear-history-btn");
-  if (clearBtn.dataset.armed !== "true") {
-    clearBtn.dataset.armed = "true";
-    clearBtn.textContent = "Click again to confirm";
-    clearConfirmTimer = setTimeout(resetClearButtonState, 4000);
-    return;
-  }
-  saveUserHistory(currentUser.username, []);
-  updateAccountChrome();
-  renderHistoryPage();
-});
+if ($("clear-history-btn")) {
+  $("clear-history-btn").addEventListener("click", () => {
+    if (!currentUser) return;
+    const clearBtn = $("clear-history-btn");
+    if (clearBtn.dataset.armed !== "true") {
+      clearBtn.dataset.armed = "true";
+      clearBtn.textContent = "Click again to confirm";
+      clearConfirmTimer = setTimeout(resetClearButtonState, 4000);
+      return;
+    }
+    saveUserHistory(currentUser.username, []);
+    updateAccountChrome();
+    renderHistoryPage();
+  });
+}
 
-/* ---------- Mobile Navigation ---------- */
+// ----------------------------------------------------------------------------
+// Mobile Navigation Menu
+// ----------------------------------------------------------------------------
 const menuToggle = $("menu-toggle");
 const primaryNav = $("primary-nav");
 
 function closeMobileNav() {
+  if (!primaryNav || !menuToggle) return;
   primaryNav.classList.remove("is-open");
   menuToggle.setAttribute("aria-expanded", "false");
   menuToggle.setAttribute("aria-label", "Open navigation menu");
 }
 
-menuToggle.addEventListener("click", () => {
-  const open = primaryNav.classList.toggle("is-open");
-  menuToggle.setAttribute("aria-expanded", String(open));
-  menuToggle.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
-});
+if (menuToggle && primaryNav) {
+  menuToggle.addEventListener("click", () => {
+    const open = primaryNav.classList.toggle("is-open");
+    menuToggle.setAttribute("aria-expanded", String(open));
+    menuToggle.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
+  });
+}
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && primaryNav.classList.contains("is-open")) {
+  if (e.key === "Escape" && primaryNav && primaryNav.classList.contains("is-open")) {
     closeMobileNav();
-    menuToggle.focus();
+    if (menuToggle) menuToggle.focus();
   }
 });
 
-/* ---------- Input Tabs (URL and Text Only) ---------- */
+// ----------------------------------------------------------------------------
+// Verification Input Tabs (URL vs Text)
+// ----------------------------------------------------------------------------
 const TABS = ["url", "text"];
 let activeTab = "url";
 
 function clearMessages() {
-  $("form-feedback").textContent = "";
-  $("url-input").removeAttribute("aria-invalid");
-  $("claim-input").removeAttribute("aria-invalid");
+  if ($("form-feedback")) $("form-feedback").textContent = "";
+  if ($("url-input")) $("url-input").removeAttribute("aria-invalid");
+  if ($("claim-input")) $("claim-input").removeAttribute("aria-invalid");
   const errBox = $("verify-error");
-  errBox.hidden = true;
-  errBox.replaceChildren();
+  if (errBox) {
+    errBox.hidden = true;
+    errBox.replaceChildren();
+  }
 }
 
 function selectTab(name) {
@@ -764,67 +1036,87 @@ function selectTab(name) {
   TABS.forEach((tab) => {
     const selected = tab === name;
     const btn = $("tab-" + tab);
-    btn.setAttribute("aria-selected", String(selected));
-    btn.tabIndex = selected ? 0 : -1;
-    $("panel-" + tab).hidden = !selected;
+    const panel = $("panel-" + tab);
+    if (btn) {
+      btn.setAttribute("aria-selected", String(selected));
+      btn.tabIndex = selected ? 0 : -1;
+    }
+    if (panel) panel.hidden = !selected;
   });
   clearMessages();
 }
 
 TABS.forEach((tab, index) => {
   const btn = $("tab-" + tab);
+  if (!btn) return;
   btn.addEventListener("click", () => selectTab(tab));
   btn.addEventListener("keydown", (e) => {
     if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
     e.preventDefault();
-    const nextIndex = (index + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length;
-    const nextTab = TABS[nextIndex];
+    const nextTab = TABS[(index + (e.key === "ArrowRight" ? 1 : TABS.length - 1)) % TABS.length];
     selectTab(nextTab);
-    $("tab-" + nextTab).focus();
+    if ($("tab-" + nextTab)) $("tab-" + nextTab).focus();
   });
 });
 
-/* ---------- Text Input Counter & Samples ---------- */
+// ----------------------------------------------------------------------------
+// Text Input Counter & Sample Claims
+// ----------------------------------------------------------------------------
 const claimInput = $("claim-input");
 const urlInput = $("url-input");
 const charCount = $("char-count");
 
 function updateCharCount() {
-  const len = claimInput.value.trim().length;
-  charCount.textContent = len + " / 2000 characters (minimum 5)";
+  if (!claimInput || !charCount) return;
+  const rawLen = claimInput.value.length;
+  const trimmedLen = claimInput.value.replace(/\s+/g, " ").trim().length;
+  charCount.textContent =
+    trimmedLen < 5
+      ? rawLen + " / 2000 characters (minimum 5 non-space)"
+      : rawLen + " / 2000 characters";
 }
 
-claimInput.addEventListener("input", () => {
-  updateCharCount();
-  if ($("form-feedback").textContent) clearMessages();
-});
+if (claimInput) {
+  claimInput.addEventListener("input", () => {
+    updateCharCount();
+    if ($("form-feedback") && $("form-feedback").textContent) clearMessages();
+  });
+}
 
-urlInput.addEventListener("input", () => {
-  if ($("form-feedback").textContent) clearMessages();
-});
+if (urlInput) {
+  urlInput.addEventListener("input", () => {
+    if ($("form-feedback") && $("form-feedback").textContent) clearMessages();
+  });
+}
 
 document.querySelectorAll(".sample-chip").forEach((chip) => {
   chip.addEventListener("click", () => {
     const sampleText = chip.getAttribute("data-sample") || "";
-    claimInput.value = sampleText;
-    updateCharCount();
-    clearMessages();
-    claimInput.focus();
+    selectTab("text");
+    if (claimInput) {
+      claimInput.value = sampleText;
+      updateCharCount();
+      clearMessages();
+      claimInput.focus();
+    }
   });
 });
 
-/* ---------- Backend Health Check ---------- */
+// ----------------------------------------------------------------------------
+// FastAPI Backend Health Check (GET /health)
+// ----------------------------------------------------------------------------
 function setBackendBanner(isOnline, message) {
   backendReady = isOnline;
   backendReason = message || "";
   const banner = $("backend-status");
   const textEl = $("status-text");
   const retryBtn = $("retry-backend");
+  if (!banner || !textEl || !retryBtn) return;
 
   banner.className = "status-banner " + (isOnline ? "is-online" : "is-offline");
   textEl.textContent = isOnline
-    ? "Connected to the VeriFact NLP verification backend."
-    : "Verification service currently unavailable: " + backendReason;
+    ? "Connected to the VeriFact verification backend."
+    : "Verification service unavailable: " + backendReason;
   retryBtn.hidden = isOnline;
 }
 
@@ -836,24 +1128,37 @@ async function checkBackend() {
     const data = await response.json();
     if (response.ok && data && data.pipeline_ready) {
       setBackendBanner(true, "");
+      const banner = $("backend-status");
+      if (banner && data.version) {
+        banner.title = "API v" + data.version + " · Cache entries: " + (data.cache_size ?? 0);
+      }
       return true;
     }
-    setBackendBanner(false, "the server responded, but the NLP pipeline is not ready yet.");
+    setBackendBanner(false, "the server responded, but the pipeline is not ready yet.");
     return false;
   } catch (err) {
-    setBackendBanner(false, "unable to reach the backend at " + API_BASE + ". Start the FastAPI server to run live verification.");
+    setBackendBanner(
+      false,
+      "unable to reach " + API_BASE + ". Start the FastAPI server to run live checks."
+    );
     return false;
   } finally {
     clearTimeout(timer);
   }
 }
 
-$("retry-backend").addEventListener("click", () => {
-  $("status-text").textContent = "Checking connection to the VeriFact NLP backend…";
-  checkBackend();
-});
+if ($("retry-backend")) {
+  $("retry-backend").addEventListener("click", () => {
+    if ($("status-text")) {
+      $("status-text").textContent = "Checking connection to the VeriFact backend…";
+    }
+    checkBackend();
+  });
+}
 
-/* ---------- Backend Verification Request ---------- */
+// ----------------------------------------------------------------------------
+// Backend Verification Request (POST /verify)
+// ----------------------------------------------------------------------------
 async function requestVerification(payloadText) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90000);
@@ -863,7 +1168,7 @@ async function requestVerification(payloadText) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         claim: payloadText,
-        max_sources: 10,
+        max_sources: DEFAULT_MAX_SOURCES,
         use_cache: true,
       }),
       signal: controller.signal,
@@ -878,7 +1183,7 @@ async function requestVerification(payloadText) {
           detail = body.detail[0].msg;
         }
       } catch (e) {
-        /* keep default message */
+        /* keep default error text */
       }
       throw new Error(detail);
     }
@@ -889,33 +1194,41 @@ async function requestVerification(payloadText) {
   }
 }
 
-/* ---------- Results Dashboard Rendering ---------- */
+// ----------------------------------------------------------------------------
+// Results Dashboard Builder
+// ----------------------------------------------------------------------------
 function buildArticleCard(source) {
-  const stance = String(source.stance || "neutral").toLowerCase();
+  const stance = normalizeStance(source.stance);
   const card = createEl("article", "article-card " + stance);
-
   card.append(createEl("h4", "", source.title || "Untitled article"));
 
   const meta = createEl("p", "article-meta");
   const publisherText = source.publisher || "Unknown publisher";
-  const dateText = source.published_at ? " • " + source.published_at : "";
-  meta.append(createEl("span", "", publisherText + dateText));
+  const formattedDate = formatArticleDate(source.published_at);
+  meta.append(createEl("span", "", publisherText + (formattedDate ? " • " + formattedDate : "")));
+  meta.append(createEl("span", "article-chip stance-chip", STANCE_LABELS[stance]));
 
-  if (source.similarity_score !== undefined && source.similarity_score !== null) {
-    meta.append(createEl("span", "article-chip", "Relevance " + formatPct(source.similarity_score)));
-  }
-  if (source.stance_confidence !== undefined && source.stance_confidence !== null) {
-    meta.append(createEl("span", "article-chip", "Model estimate " + formatPct(source.stance_confidence)));
+  const relevancePct = formatPct(source.similarity_score);
+  if (relevancePct !== "N/A") {
+    meta.append(createEl("span", "article-chip", "Relevance " + relevancePct));
   }
 
-  const description = createEl(
-    "p",
-    "article-snippet",
-    source.snippet || "No summary excerpt was returned for this article."
+  const stanceConfPct = formatPct(source.stance_confidence);
+  if (stanceConfPct !== "N/A") {
+    meta.append(createEl("span", "article-chip", "Model estimate " + stanceConfPct));
+  }
+
+  const reliabilityPct = formatPct(source.reliability);
+  if (reliabilityPct !== "N/A") {
+    meta.append(createEl("span", "article-chip", "Source reliability " + reliabilityPct));
+  }
+
+  card.append(
+    meta,
+    createEl("p", "article-snippet", source.snippet || "No summary excerpt was returned for this article.")
   );
 
-  card.append(meta, description);
-
+  // Only allow safe http/https URLs on anchor tags
   if (typeof source.url === "string" && /^https?:\/\//i.test(source.url.trim())) {
     const link = createEl("a", "read-article-btn", "Read Original Article");
     link.href = source.url.trim();
@@ -923,8 +1236,7 @@ function buildArticleCard(source) {
     link.rel = "noopener noreferrer";
     card.append(link);
   } else {
-    const unavailable = createEl("span", "read-article-btn is-unavailable", "Original link unavailable");
-    card.append(unavailable);
+    card.append(createEl("span", "read-article-btn is-unavailable", "Original link unavailable"));
   }
 
   return card;
@@ -945,34 +1257,26 @@ function renderResults(data, submittedInput) {
   const resultsSection = $("results");
   const resultsBody = $("results-body");
   const liveStatus = $("results-live-status");
-  resultsBody.replaceChildren();
+  if (!resultsSection || !resultsBody) return;
 
+  resultsBody.replaceChildren();
   const [assessmentLabel, assessmentTone] = resolveAssessment(data.verdict);
 
-  // A & B: Submitted Claim + Extracted Central Claim
+  // Submitted vs Normalized claim summary
   const claimsPanel = createEl("div", "panel claims-grid");
-
   const submittedBlock = createEl("div");
-  submittedBlock.append(
-    createEl("p", "claim-label", "Submitted Claim"),
-    createEl("p", "claim-value", submittedInput)
-  );
-
+  submittedBlock.append(createEl("p", "claim-label", "Submitted Claim"), createEl("p", "claim-value", submittedInput));
   const centralBlock = createEl("div");
   centralBlock.append(
-    createEl("p", "claim-label", "Central Claim"),
-    createEl("p", "claim-value", data.central_claim || data.claim || submittedInput)
+    createEl("p", "claim-label", "Normalized Claim"),
+    createEl("p", "claim-value", data.claim || data.central_claim || submittedInput)
   );
-
   claimsPanel.append(submittedBlock, centralBlock);
 
-  // C: Evidence Assessment
+  // Overall assessment banner
   const assessmentPanel = createEl("div", "panel assessment-card " + assessmentTone);
   const scoreBox = createEl("div", "assessment-score");
-  scoreBox.append(
-    createEl("strong", "", formatPct(data.confidence)),
-    createEl("small", "", "model confidence")
-  );
+  scoreBox.append(createEl("strong", "", formatPct(data.confidence)), createEl("small", "", "confidence"));
 
   const assessmentCopy = createEl("div", "assessment-copy");
   assessmentCopy.append(
@@ -983,8 +1287,8 @@ function renderResults(data, submittedInput) {
   const metaRow = createEl("div", "assessment-meta");
   const sources = Array.isArray(data.sources) ? data.sources : [];
   metaRow.append(createEl("span", "meta-pill", sources.length + " retrieved source" + (sources.length === 1 ? "" : "s")));
-  if (typeof data.latency_ms === "number") {
-    metaRow.append(createEl("span", "meta-pill", "Processed in " + (data.latency_ms / 1000).toFixed(2) + "s"));
+  if (typeof data.latency_ms === "number" && Number.isFinite(data.latency_ms)) {
+    metaRow.append(createEl("span", "meta-pill", (data.latency_ms / 1000).toFixed(2) + "s"));
   }
   if (data.cached) {
     metaRow.append(createEl("span", "meta-pill", "Cached result"));
@@ -998,45 +1302,42 @@ function renderResults(data, submittedInput) {
     "Transparency notice: Support and contradiction labels are Natural Language Inference model estimates, not automated REAL/FAKE rulings. Always inspect the linked original articles directly."
   );
 
-  // D, E, F: Supporting, Contradicting, Related Reporting
-  const filterByStance = (target) =>
-    sources.filter((src) => String(src.stance || "neutral").toLowerCase() === target);
-
+  // Group retrieved articles by stance
+  const byStance = (target) => sources.filter((src) => normalizeStance(src.stance) === target);
   const columns = createEl("div", "stance-columns");
   columns.append(
-    buildArticleGroup(
-      "Supporting Articles",
-      filterByStance("entailment"),
-      "No supporting articles were identified for this claim."
-    ),
-    buildArticleGroup(
-      "Contradicting Articles",
-      filterByStance("contradiction"),
-      "No contradicting articles were identified for this claim."
-    )
+    buildArticleGroup("Supporting Articles", byStance("entailment"), "No supporting articles were identified for this claim."),
+    buildArticleGroup("Contradicting Articles", byStance("contradiction"), "No contradicting articles were identified for this claim.")
   );
 
   const relatedGroup = buildArticleGroup(
     "Related Reporting",
-    filterByStance("neutral"),
+    byStance("neutral"),
     "No additional neutral or contextual reporting was returned."
   );
 
   resultsBody.append(claimsPanel, assessmentPanel, disclaimer, columns, relatedGroup);
   resultsSection.hidden = false;
-  liveStatus.textContent = "Verification complete. Assessment: " + assessmentLabel + ". Found " + sources.length + " sources.";
+  if (liveStatus) {
+    liveStatus.textContent =
+      "Verification complete. Assessment: " + assessmentLabel + ". Found " + sources.length + " sources.";
+  }
   resultsSection.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-/* ---------- Form Validation & Submission ---------- */
+// ----------------------------------------------------------------------------
+// Verification Form Validation & Submission
+// ----------------------------------------------------------------------------
 function showFieldError(inputEl, message) {
+  if (!inputEl) return;
   inputEl.setAttribute("aria-invalid", "true");
-  $("form-feedback").textContent = message;
+  if ($("form-feedback")) $("form-feedback").textContent = message;
   inputEl.focus();
 }
 
 function showUnavailableError(title, detail) {
   const errBox = $("verify-error");
+  if (!errBox) return;
   errBox.replaceChildren();
   errBox.append(createEl("h3", "", title), createEl("p", "", detail));
   errBox.hidden = false;
@@ -1053,85 +1354,120 @@ function isValidHttpUrl(rawValue) {
 }
 
 function setLoadingState(loading) {
-  const buttons = [$("verify-btn-url"), $("verify-btn-text")];
-  buttons.forEach((btn) => {
+  [$("verify-btn-url"), $("verify-btn-text")].forEach((btn) => {
+    if (!btn) return;
     btn.disabled = loading;
     btn.classList.toggle("loading", loading);
-    btn.querySelector(".btn-label").textContent = loading ? "Verifying…" : "Verify";
+    const label = btn.querySelector(".btn-label");
+    if (label) label.textContent = loading ? "Verifying…" : "Verify";
   });
-  $("verify-loading").hidden = !loading;
+  if ($("verify-loading")) $("verify-loading").hidden = !loading;
 }
 
-$("verify-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  clearMessages();
+if ($("verify-form")) {
+  $("verify-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clearMessages();
 
-  let submittedText = "";
-  if (activeTab === "url") {
-    submittedText = urlInput.value.trim();
-    if (!isValidHttpUrl(submittedText)) {
-      showFieldError(urlInput, "Please enter a valid news article URL starting with http:// or https://.");
-      return;
-    }
-  } else {
-    submittedText = claimInput.value.trim().replace(/\s+/g, " ");
-    if (submittedText.length < 5) {
-      showFieldError(claimInput, "Please enter at least 5 characters of a headline, rumour, or article text.");
-      return;
-    }
-  }
+    const submittedInputType = activeTab;
+    let submittedText = "";
 
-  $("results").hidden = true;
-  setLoadingState(true);
-
-  try {
-    if (!backendReady) {
-      const onlineNow = await checkBackend();
-      if (!onlineNow) {
-        showUnavailableError(
-          "Verification Service Unavailable",
-          "The VeriFact NLP backend at " + API_BASE + " is not currently reachable. Start the FastAPI server (uvicorn) and try again—no fabricated results will be shown."
-        );
+    if (submittedInputType === "url") {
+      submittedText = urlInput ? urlInput.value.trim() : "";
+      if (!isValidHttpUrl(submittedText)) {
+        showFieldError(urlInput, "Please enter a valid news article URL starting with http:// or https://.");
+        return;
+      }
+    } else {
+      submittedText = claimInput ? claimInput.value.trim().replace(/\s+/g, " ") : "";
+      if (submittedText.length < 5) {
+        showFieldError(claimInput, "Please enter at least 5 characters of a headline, rumour, or article text.");
         return;
       }
     }
 
-    const result = await requestVerification(submittedText);
-    setBackendBanner(true, "");
-    recordVerificationHistory(activeTab, submittedText, result);
-    renderResults(result, submittedText);
-  } catch (err) {
-    const isTimeout = err && err.name === "AbortError";
-    const isNetwork = err instanceof TypeError;
-    if (isNetwork) {
-      setBackendBanner(false, "lost connection to the backend at " + API_BASE + ".");
-    }
-    const detail = isTimeout
-      ? "The verification request timed out. Please try a shorter claim or verify that the News API and NLP models are responsive."
-      : isNetwork
-      ? "Could not reach the backend at " + API_BASE + ". Confirm the FastAPI server is running and CORS is configured for this origin."
-      : err.message || "An unexpected error occurred while verifying this claim.";
-    showUnavailableError("Could Not Complete Verification", detail);
-  } finally {
-    setLoadingState(false);
-  }
-});
+    if ($("results")) $("results").hidden = true;
+    setLoadingState(true);
 
-/* ---------- Boot Session ---------- */
-(function initSession() {
+    try {
+      if (!backendReady) {
+        const onlineNow = await checkBackend();
+        if (!onlineNow) {
+          showUnavailableError(
+            "Verification Service Unavailable",
+            "The VeriFact backend at " +
+              API_BASE +
+              " is not currently reachable. Start your FastAPI server and try again—no fabricated results will be shown."
+          );
+          return;
+        }
+      }
+
+      const result = await requestVerification(submittedText);
+      setBackendBanner(true, "");
+      recordVerificationHistory(submittedInputType, submittedText, result);
+      renderResults(result, submittedText);
+    } catch (err) {
+      const isTimeout = err && err.name === "AbortError";
+      const isNetwork = err instanceof TypeError;
+      if (isNetwork) {
+        setBackendBanner(false, "lost connection to " + API_BASE + ".");
+      }
+      const detail = isTimeout
+        ? "The verification request timed out. Please try a shorter claim or confirm your backend is responsive."
+        : isNetwork
+        ? "Could not reach " + API_BASE + ". Confirm your FastAPI server is running and CORS allows this origin."
+        : (err && err.message) || "An unexpected error occurred while verifying this claim.";
+      showUnavailableError("Could Not Complete Verification", detail);
+    } finally {
+      setLoadingState(false);
+    }
+  });
+}
+
+// ----------------------------------------------------------------------------
+// App Boot Sequence: Prepare initial screen -> Play Intro -> Focus Login
+// ----------------------------------------------------------------------------
+function resolveInitialView() {
   const mode = safeGetSession(STORAGE_KEYS.sessionMode);
   const savedUsername = safeGetSession(STORAGE_KEYS.sessionUser);
   if (mode === "auth" && savedUsername) {
     const users = getUsersMap();
     if (users[savedUsername]) {
-      enterWorkspace(users[savedUsername]);
+      enterWorkspace(users[savedUsername], { preserveView: false });
       return;
     }
   }
   if (mode === "guest") {
-    enterWorkspace(null);
+    enterWorkspace(null, { preserveView: false });
     return;
   }
-  $("entry-screen").hidden = false;
-  $("app-shell").hidden = true;
-})();
+  openEntryScreen("login", false);
+}
+
+function initApp() {
+  updateCharCount();
+  resolveInitialView();
+
+  const onIntroComplete = () => {
+    if ($("entry-screen") && !$("entry-screen").hidden) {
+      entryAuth.focusActive();
+    }
+  };
+
+  if (window.VeriFactIntro && typeof window.VeriFactIntro.play === "function") {
+    window.VeriFactIntro.play({ onComplete: onIntroComplete });
+  } else {
+    // Failsafe if intro.js failed to load: never trap the user behind the overlay
+    const introEl = $("vf-intro");
+    if (introEl) introEl.hidden = true;
+    document.body.classList.remove("intro-active");
+    onIntroComplete();
+  }
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", initApp);
+} else {
+  initApp();
+}
