@@ -26,8 +26,33 @@ TOP_K_EVIDENCE = int(os.getenv("TOP_K_EVIDENCE", "10"))
 EMBEDDING_MODEL_NAME = os.getenv(
     "EMBEDDING_MODEL_NAME", "sentence-transformers/all-MiniLM-L6-v2"
 ).strip()
-MIN_RELEVANCE_THRESHOLD = float(os.getenv("MIN_RELEVANCE_THRESHOLD", "0.32"))
+MIN_RELEVANCE_THRESHOLD = float(os.getenv("MIN_RELEVANCE_THRESHOLD", "0.48"))
 REDUNDANCY_THRESHOLD = float(os.getenv("REDUNDANCY_THRESHOLD", "0.85"))
+
+# Full-Text Passage Enrichment Settings
+ENABLE_FULL_TEXT_ENRICHMENT = (
+    os.getenv("ENABLE_FULL_TEXT_ENRICHMENT", "true").lower() == "true"
+)
+ARTICLE_FETCH_TIMEOUT_SECONDS = float(
+    os.getenv("ARTICLE_FETCH_TIMEOUT_SECONDS", "4.0")
+)
+MAX_ARTICLE_BYTES = int(os.getenv("MAX_ARTICLE_BYTES", "524288"))
+TOP_PASSAGES_PER_ARTICLE = int(os.getenv("TOP_PASSAGES_PER_ARTICLE", "3"))
+MAX_PREMISE_CHARS = int(os.getenv("MAX_PREMISE_CHARS", "1200"))
+
+# NLI & Verdict Calibration Thresholds
+NLI_CONTRADICTION_THRESHOLD = float(
+    os.getenv("NLI_CONTRADICTION_THRESHOLD", "0.82")
+)
+NLI_SNIPPET_CONTRADICTION_THRESHOLD = float(
+    os.getenv("NLI_SNIPPET_CONTRADICTION_THRESHOLD", "0.90")
+)
+NLI_CONTRADICTION_MARGIN = float(
+    os.getenv("NLI_CONTRADICTION_MARGIN", "0.25")
+)
+MIN_DIRECTIONAL_SIMILARITY = float(
+    os.getenv("MIN_DIRECTIONAL_SIMILARITY", "0.50")
+)
 
 # Local Mock Cache Settings (for offline/demo/rate-limit safety)
 USE_MOCK_CACHE = os.getenv("USE_MOCK_CACHE", "false").lower() == "true"

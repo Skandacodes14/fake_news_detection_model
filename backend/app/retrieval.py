@@ -1,7 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
+import html
+from html.parser import HTMLParser
 import json
 import logging
 from pathlib import Path
+import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -12,10 +15,14 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from app.config import (
     API_TIMEOUT_SECONDS,
+    ARTICLE_FETCH_TIMEOUT_SECONDS,
     BLOCKED_DOMAINS,
     DEFAULT_RELIABILITY_SCORE,
     EMBEDDING_MODEL_NAME,
+    ENABLE_FULL_TEXT_ENRICHMENT,
+    MAX_ARTICLE_BYTES,
     MAX_CANDIDATE_ARTICLES,
+    MAX_PREMISE_CHARS,
     MIN_RELEVANCE_THRESHOLD,
     MOCK_CACHE_PATH,
     NEWS_API_KEY,
@@ -26,6 +33,7 @@ from app.config import (
     SERPER_API_URL,
     SERPER_NEWS_URL,
     TOP_K_EVIDENCE,
+    TOP_PASSAGES_PER_ARTICLE,
     TRUSTED_DOMAINS,
     TRUSTED_SOURCES_ONLY,
     USE_MOCK_CACHE,
@@ -429,6 +437,273 @@ def save_mock_snapshot(
     cache_path.write_text(json.dumps(entries, indent=2), encoding="utf-8")
 
 
+_SKIP_TAGS = {
+    "script",
+    "style",
+    "nav",
+    "header",
+    "footer",
+    "aside",
+    "form",
+    "noscript",
+    "svg",
+}
+_BOILERPLATE_MARKERS = (
+    "all rights reserved",
+    "cookie policy",
+    "privacy policy",
+    "terms of service",
+    "terms of use",
+    "enable javascript",
+    "subscribe to continue",
+    "sign up for our newsletter",
+    "already a subscriber",
+    "create a free account",
+)
+
+
+class _ArticleContentParser(HTMLParser):
+    """Extract clean article <p> paragraphs and schema.org ClaimReview JSON-LD."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self._in_p = False
+        self._p_parts: list[str] = []
+        self._in_ld_json = False
+        self._ld_parts: list[str] = []
+        self.paragraphs: list[str] = []
+        self.ld_json_blocks: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        if tag_l == "script":
+            attr_map = {k.lower(): (v or "").lower() for k, v in attrs}
+            if "ld+json" in attr_map.get("type", ""):
+                self._in_ld_json = True
+                self._ld_parts = []
+                return
+        if tag_l in _SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth == 0 and tag_l == "p":
+            self._in_p = True
+            self._p_parts = []
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l == "script" and self._in_ld_json:
+            self._in_ld_json = False
+            block = "".join(self._ld_parts).strip()
+            if block:
+                self.ld_json_blocks.append(block)
+            return
+        if tag_l in _SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if tag_l == "p" and self._in_p:
+            self._in_p = False
+            text = " ".join(html.unescape("".join(self._p_parts)).split()).strip()
+            if _is_useful_paragraph(text):
+                self.paragraphs.append(text)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_ld_json:
+            self._ld_parts.append(data)
+        elif self._skip_depth == 0 and self._in_p:
+            self._p_parts.append(data)
+
+
+def _is_useful_paragraph(text: str) -> bool:
+    """Filter out short UI fragments, boilerplate notices, and non-prose lines."""
+    if len(text) < 55:
+        return False
+    lower = text.lower()
+    if len(text) < 220 and any(marker in lower for marker in _BOILERPLATE_MARKERS):
+        return False
+    return True
+
+
+def _extract_claim_review(ld_json_blocks: list[str]) -> tuple[str, str]:
+    """Extract (summary_sentence, rating_label) from ClaimReview JSON-LD if present."""
+
+    def _find_claim_review(node: Any) -> dict[str, Any] | None:
+        if isinstance(node, dict):
+            node_type = node.get("@type")
+            types = node_type if isinstance(node_type, list) else [node_type]
+            if any(str(t).lower() == "claimreview" for t in types if t):
+                return node
+            if "@graph" in node:
+                found = _find_claim_review(node["@graph"])
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for item in node:
+                found = _find_claim_review(item)
+                if found:
+                    return found
+        return None
+
+    for raw_block in ld_json_blocks:
+        try:
+            parsed = json.loads(raw_block)
+        except ValueError:
+            continue
+        review = _find_claim_review(parsed)
+        if not review:
+            continue
+        rating_obj = review.get("reviewRating")
+        rating = ""
+        if isinstance(rating_obj, dict):
+            rating = str(
+                rating_obj.get("alternateName") or rating_obj.get("name") or ""
+            ).strip()
+        if rating:
+            return f"Fact-check verdict: This claim is rated {rating}.", rating
+    return "", ""
+
+
+def _fetch_and_extract_article(url: str) -> tuple[list[str], str, str]:
+    """Fetch an article URL with strict timeout/size caps and extract paragraphs + ClaimReview."""
+    if not url or not url.startswith(("http://", "https://")):
+        return [], "", ""
+    host = _extract_host(url)
+    if host in ("example.com", "localhost", "127.0.0.1"):
+        return [], "", ""
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml",
+    }
+    try:
+        resp = requests.get(
+            url,
+            headers=headers,
+            timeout=ARTICLE_FETCH_TIMEOUT_SECONDS,
+            stream=True,
+        )
+        if resp.status_code != 200:
+            return [], "", ""
+        content_type = (resp.headers.get("Content-Type") or "").lower()
+        if content_type and "html" not in content_type and "xml" not in content_type:
+            return [], "", ""
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        for chunk in resp.iter_content(chunk_size=16384):
+            if not chunk:
+                continue
+            chunks.append(chunk)
+            total_bytes += len(chunk)
+            if total_bytes >= MAX_ARTICLE_BYTES:
+                break
+        encoding = resp.encoding or "utf-8"
+        page_html = b"".join(chunks).decode(encoding, errors="replace")
+    except requests.RequestException as exc:
+        logger.debug("Article fetch skipped for %s: %s", url, exc)
+        return [], "", ""
+
+    parser = _ArticleContentParser()
+    try:
+        parser.feed(page_html)
+        parser.close()
+    except Exception:
+        pass
+
+    claim_review_summary, claim_review_rating = _extract_claim_review(parser.ld_json_blocks)
+    return parser.paragraphs, claim_review_summary, claim_review_rating
+
+
+def _select_relevant_passages(
+    claim: str,
+    paragraphs: list[str],
+    top_n: int = TOP_PASSAGES_PER_ARTICLE,
+    max_chars: int = MAX_PREMISE_CHARS,
+) -> tuple[str, float]:
+    """Rank extracted paragraphs by similarity to the claim and build a concise passage."""
+    if not paragraphs:
+        return "", 0.0
+
+    capped = paragraphs[:40]
+    model = get_embedder()
+    claim_emb = model.encode([claim], normalize_embeddings=True)
+    para_embs = model.encode(capped, normalize_embeddings=True)
+    sims = np.clip(cosine_similarity(claim_emb, para_embs)[0], 0.0, 1.0)
+
+    ranked_indices = [int(i) for i in np.argsort(sims)[::-1]]
+    chosen: list[int] = []
+    if float(sims[0]) >= 0.25:
+        chosen.append(0)
+    for idx in ranked_indices:
+        if idx not in chosen:
+            chosen.append(idx)
+        if len(chosen) >= max(1, top_n):
+            break
+
+    chosen.sort()
+    parts: list[str] = []
+    total_len = 0
+    for idx in chosen:
+        para = capped[idx]
+        sep = 1 if parts else 0
+        if total_len + sep + len(para) <= max_chars:
+            parts.append(para)
+            total_len += sep + len(para)
+        elif not parts:
+            parts.append(para[:max_chars].rsplit(" ", 1)[0])
+            break
+
+    best_sim = float(np.max(sims[chosen])) if chosen else float(np.max(sims))
+    return " ".join(parts).strip(), round(best_sim, 4)
+
+
+def enrich_articles_with_context(
+    claim: str,
+    articles: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Fetch full article paragraphs for ranked winners and attach higher-context evidence_text."""
+    if not articles or not ENABLE_FULL_TEXT_ENRICHMENT:
+        return articles
+
+    urls = [str(art.get("url") or "") for art in articles]
+    with ThreadPoolExecutor(max_workers=min(len(articles), 5)) as executor:
+        extracted = list(executor.map(_fetch_and_extract_article, urls))
+
+    enriched: list[dict[str, Any]] = []
+    for art, (paragraphs, review_summary, review_rating) in zip(articles, extracted):
+        item = dict(art)
+        passages, passage_sim = _select_relevant_passages(claim, paragraphs)
+        snippet = str(item.get("snippet") or "").strip()
+
+        # Keep the search engine's query-matched snippet alongside extracted paragraphs
+        if passages and snippet and snippet.lower() not in passages.lower():
+            combined_context = f"{snippet} {passages}"
+        else:
+            combined_context = passages or snippet
+
+        if review_summary and combined_context:
+            item["evidence_text"] = f"{review_summary} {combined_context}"[:MAX_PREMISE_CHARS].strip()
+            item["has_full_text"] = bool(passages)
+        elif passages:
+            item["evidence_text"] = combined_context[:MAX_PREMISE_CHARS].strip()
+            item["has_full_text"] = True
+        else:
+            item["has_full_text"] = False
+
+        if review_rating:
+            item["claim_review_rating"] = review_rating
+
+        if passage_sim > float(item.get("similarity_score") or 0.0):
+            item["similarity_score"] = passage_sim
+
+        enriched.append(item)
+
+    return enriched
+
+
 def retrieve_evidence(
     claim: str,
     queries: list[str] | None = None,
@@ -459,4 +734,5 @@ def retrieve_evidence(
     if not collected:
         collected = load_mock_evidence(clean_claim)
 
-    return filter_and_rank_evidence(clean_claim, collected, top_k=top_k)
+    ranked = filter_and_rank_evidence(clean_claim, collected, top_k=top_k)
+    return enrich_articles_with_context(clean_claim, ranked)

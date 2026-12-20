@@ -233,3 +233,156 @@ def test_evaluation_metrics_calculation(
         "min_ms",
         "max_ms",
     }
+
+
+def test_pipeline_passes_exact_max_sources_to_retrieval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.aggregator as agg_mod
+    import app.nli_engine as nli_mod
+    import app.preprocessing as prep_mod
+    import app.retrieval as ret_mod
+
+    captured: dict[str, int] = {}
+
+    monkeypatch.setattr(
+        prep_mod,
+        "preprocess_claim",
+        lambda c: {"cleaned_claim": c, "query": c, "queries": [c]},
+    )
+
+    def fake_retrieve(claim: str, queries: list[str] | None = None, top_k: int = 5) -> list[dict]:
+        captured["top_k"] = top_k
+        return [
+            {
+                "title": "Sample",
+                "snippet": "Sample text confirming details.",
+                "publisher": "Reuters",
+                "url": "https://reuters.com/sample",
+                "reliability": 1.0,
+                "similarity_score": 0.85,
+            }
+        ]
+
+    monkeypatch.setattr(ret_mod, "retrieve_evidence", fake_retrieve)
+    monkeypatch.setattr(
+        nli_mod,
+        "score_evidence",
+        lambda claim, cands: [{**c, "stance": "entailment", "stance_confidence": 0.92} for c in cands],
+    )
+    monkeypatch.setattr(
+        main_mod,
+        "_load_pipeline_callables",
+        lambda: (
+            prep_mod.preprocess_claim,
+            ret_mod.retrieve_evidence,
+            nli_mod.score_evidence,
+            agg_mod.aggregate_verdict,
+        ),
+    )
+
+    result = main_mod.run_verification_pipeline("Test claim for top_k check", max_sources=4)
+    assert captured["top_k"] == 4
+    assert result["verdict"] == "Supported"
+
+
+def test_article_parser_extracts_paragraphs_and_claim_review() -> None:
+    from app.retrieval import _ArticleContentParser, _extract_claim_review
+
+    sample_html = """
+    <html>
+      <head>
+        <script type="application/ld+json">
+          {"@type": "ClaimReview", "claimReviewed": "FIFA moved 2026 matches.", "reviewRating": {"alternateName": "False"}}
+        </script>
+      </head>
+      <body>
+        <nav><p>Home News Sports Weather</p></nav>
+        <article>
+          <p>Short</p>
+          <p>Subscribe to continue reading this article and unlock unlimited access.</p>
+          <p>FIFA confirmed on Monday that all 78 matches scheduled in the United States remain unchanged for the 2026 World Cup.</p>
+        </article>
+      </body>
+    </html>
+    """
+    parser = _ArticleContentParser()
+    parser.feed(sample_html)
+    parser.close()
+
+    assert len(parser.paragraphs) == 1
+    assert "78 matches scheduled in the United States" in parser.paragraphs[0]
+    summary, rating = _extract_claim_review(parser.ld_json_blocks)
+    assert rating == "False"
+    assert "Fact-check verdict: This claim is rated False." in summary
+
+
+def test_nli_question_headline_and_claim_review_handling() -> None:
+    from app.nli_engine import _build_premise, _resolve_candidate_stance
+
+    q_candidate = {
+        "title": "Was the US capture of Venezuela's president legal?",
+        "snippet": "Was the US capture of Venezuela's president legal?. Experts debate international law after US forces captured Maduro in January 2026.",
+        "evidence_text": "US forces captured Venezuelan President Nicolas Maduro in a January 2026 operation.",
+        "has_full_text": True,
+    }
+    premise = _build_premise(q_candidate)
+    assert not premise.startswith("Was the US capture")
+
+    # Snippet-only question headline without refutation cues should not trigger false contradiction
+    snippet_only_q = {
+        "title": "Was the US capture of Venezuela's president legal?",
+        "snippet": "Legal experts debate the operation.",
+        "has_full_text": False,
+    }
+    stance, _ = _resolve_candidate_stance(
+        snippet_only_q,
+        "Was the US capture of Venezuela's president legal?. Legal experts debate the operation.",
+        ["Was the US capture of Venezuela's president legal?. Legal experts debate the operation."],
+        [{"entailment": 0.02, "contradiction": 0.96, "neutral": 0.02}],
+    )
+    assert stance == "neutral"
+
+    # Explicit ClaimReview False rating preserves contradiction
+    fc_candidate = {
+        "title": "Taylor Swift Lost $125M in Brand Deals",
+        "claim_review_rating": "False",
+        "has_full_text": True,
+    }
+    fc_stance, fc_conf = _resolve_candidate_stance(
+        fc_candidate,
+        'Fact-check rating: False. Claim reviewed: "Taylor Swift lost $125M".',
+        ['Fact-check rating: False. Claim reviewed: "Taylor Swift lost $125M".'],
+        [{"entailment": 0.10, "contradiction": 0.65, "neutral": 0.25}],
+    )
+    assert fc_stance == "contradiction"
+    assert fc_conf >= 0.85
+
+
+def test_aggregator_ignores_low_similarity_directional_noise() -> None:
+    from app.aggregator import aggregate_verdict
+
+    scored = [
+        {
+            "title": "Trump wins 2024 election",
+            "snippet": "Donald Trump won the 2024 US presidential election.",
+            "publisher": "BBC",
+            "url": "https://bbc.com/news/election",
+            "reliability": 0.95,
+            "similarity_score": 0.82,
+            "stance": "entailment",
+            "stance_confidence": 0.98,
+        },
+        {
+            "title": "Unrelated political news",
+            "snippet": "Democrats win seats in 2026 House race.",
+            "publisher": "Al Jazeera",
+            "url": "https://aljazeera.com/news/house",
+            "reliability": 0.85,
+            "similarity_score": 0.37,
+            "stance": "contradiction",
+            "stance_confidence": 0.98,
+        },
+    ]
+    verdict = aggregate_verdict("Donald Trump won the 2024 United States presidential election.", scored)
+    assert verdict["verdict"] == "Supported"

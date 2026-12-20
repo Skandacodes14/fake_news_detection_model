@@ -16,9 +16,17 @@ from __future__ import annotations
 
 from typing import Any
 
+try:
+    from . import config as _app_config
+except ImportError:  # pragma: no cover - standalone import fallback
+    _app_config = None
+
 MIN_TOTAL_WEIGHT = 0.12
 DOMINANCE_MARGIN = 0.12
-STANCE_PRESENCE_THRESHOLD = 0.14
+STANCE_PRESENCE_THRESHOLD = 0.22
+MIN_DIRECTIONAL_SIMILARITY = float(
+    getattr(_app_config, "MIN_DIRECTIONAL_SIMILARITY", 0.50)
+)
 MIN_CONFIDENCE = 0.05
 MAX_CONFIDENCE = 0.99
 INSUFFICIENT_CONFIDENCE = 0.30
@@ -83,8 +91,13 @@ def aggregate_verdict(claim: str, scored_evidence: list[dict]) -> dict:
         domain_weights[domain] = domain_count
         diversity_penalty = 1.0 / domain_count
 
-        weight = reliability * similarity * stance_conf * recency * diversity_penalty
-        stance_weights[stance] += weight
+        weight = reliability * (similarity ** 2) * stance_conf * recency * diversity_penalty
+        effective_stance = (
+            "neutral"
+            if stance in ("entailment", "contradiction") and similarity < MIN_DIRECTIONAL_SIMILARITY
+            else stance
+        )
+        stance_weights[effective_stance] += weight
 
         source_details.append(
             {

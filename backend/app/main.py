@@ -15,6 +15,7 @@ from .schemas import (
     ErrorResponse,
     HealthResponse,
     SourceEvidence,
+    StanceLabel,
     VerifyRequest,
     VerifyResponse,
 )
@@ -142,7 +143,7 @@ def _run_mock_pipeline(claim: str, max_sources: int) -> dict[str, Any]:
             url="https://example.com/article-1",
             reliability=0.9,
             similarity_score=0.88,
-            stance="entailment",
+            stance=StanceLabel.ENTAILMENT,
             stance_confidence=0.91,
         ),
         SourceEvidence(
@@ -153,7 +154,7 @@ def _run_mock_pipeline(claim: str, max_sources: int) -> dict[str, Any]:
             url="https://example.com/article-2",
             reliability=0.85,
             similarity_score=0.79,
-            stance="neutral",
+            stance=StanceLabel.NEUTRAL,
             stance_confidence=0.74,
         ),
     ]
@@ -187,7 +188,7 @@ def run_verification_pipeline(claim: str, max_sources: int = 5) -> dict[str, Any
     candidates = retrieve_evidence(
         claim=cleaned_claim,
         queries=search_queries,
-        top_k=max_sources * 2,
+        top_k=max_sources,
     )
     scored_evidence = score_evidence(cleaned_claim, candidates)
     aggregated = aggregate_verdict(cleaned_claim, scored_evidence)
