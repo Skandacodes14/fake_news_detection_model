@@ -1,4 +1,4 @@
-﻿"""Verdict aggregation for the fake news verification pipeline.
+"""Verdict aggregation for the fake news verification pipeline.
 
 Provides :func:`aggregate_verdict`, which combines NLI-scored evidence into a
 single final verdict consumed by :func:`main.run_verification_pipeline`.
@@ -16,9 +16,9 @@ from __future__ import annotations
 
 from typing import Any
 
-MIN_TOTAL_WEIGHT = 0.15
-DOMINANCE_MARGIN = 0.10
-STANCE_PRESENCE_THRESHOLD = 0.05
+MIN_TOTAL_WEIGHT = 0.12
+DOMINANCE_MARGIN = 0.12
+STANCE_PRESENCE_THRESHOLD = 0.14
 MIN_CONFIDENCE = 0.05
 MAX_CONFIDENCE = 0.99
 INSUFFICIENT_CONFIDENCE = 0.30
@@ -100,30 +100,33 @@ def aggregate_verdict(claim: str, scored_evidence: list[dict]) -> dict:
             }
         )
 
-    total_weight = sum(stance_weights.values())
+    ent_weight = stance_weights["entailment"]
+    con_weight = stance_weights["contradiction"]
+    directional_total = ent_weight + con_weight
 
-    if total_weight < MIN_TOTAL_WEIGHT:
+    if directional_total < MIN_TOTAL_WEIGHT:
         verdict = "Insufficient Evidence"
-        confidence = min(INSUFFICIENT_CONFIDENCE, total_weight * 2 + 0.1)
+        confidence = min(INSUFFICIENT_CONFIDENCE, directional_total * 2 + 0.1)
         confidence = max(MIN_CONFIDENCE, min(MAX_CONFIDENCE, confidence))
         summary = (
-            f"Retrieved {len(scored_evidence)} source(s), but the combined "
-            "evidence weight is too weak to reach a supported or contradicted "
-            "verdict."
+            f"Retrieved {len(scored_evidence)} source(s), but directional "
+            "evidence is too weak or neutral to reach a supported or "
+            "contradicted verdict."
         )
     else:
-        ranked = sorted(stance_weights.items(), key=lambda x: x[1], reverse=True)
-        top_stance, top_weight = ranked[0]
-        second_stance, second_weight = ranked[1]
+        if ent_weight >= con_weight:
+            top_stance, top_weight = "entailment", ent_weight
+            second_weight = con_weight
+        else:
+            top_stance, top_weight = "contradiction", con_weight
+            second_weight = ent_weight
 
-        top_share = top_weight / total_weight if total_weight > 0 else 0.0
+        top_share = top_weight / directional_total
         margin = top_weight - second_weight
 
         has_conflict = (
             second_weight >= STANCE_PRESENCE_THRESHOLD
-            and margin < DOMINANCE_MARGIN
-            and top_stance in ("entailment", "contradiction")
-            and second_stance in ("entailment", "contradiction")
+            and (margin < DOMINANCE_MARGIN or top_share < 0.60)
         )
 
         if has_conflict:
@@ -132,8 +135,8 @@ def aggregate_verdict(claim: str, scored_evidence: list[dict]) -> dict:
             confidence = max(MIN_CONFIDENCE, min(MAX_CONFIDENCE, confidence))
             summary = (
                 f"Evidence is mixed: {len(scored_evidence)} source(s) show both "
-                f"supporting ({stance_weights['entailment']:.2f} weight) and "
-                f"contradicting ({stance_weights['contradiction']:.2f} weight) "
+                f"supporting ({ent_weight:.2f} weight) and "
+                f"contradicting ({con_weight:.2f} weight) "
                 "signals, with no clear majority."
             )
         elif top_stance == "entailment" and top_share >= 0.55:
@@ -141,16 +144,16 @@ def aggregate_verdict(claim: str, scored_evidence: list[dict]) -> dict:
             confidence = min(MAX_CONFIDENCE, 0.5 + 0.4 * top_share)
             confidence = max(MIN_CONFIDENCE, confidence)
             summary = (
-                f"{len(scored_evidence)} source(s) collectively support this "
-                "claim, with the strongest agreement from reliable publishers."
+                f"{len(scored_evidence)} source(s) evaluated; directional evidence "
+                "supports this claim from reliable publishers."
             )
         elif top_stance == "contradiction" and top_share >= 0.55:
             verdict = "Contradicted"
             confidence = min(MAX_CONFIDENCE, 0.5 + 0.4 * top_share)
             confidence = max(MIN_CONFIDENCE, confidence)
             summary = (
-                f"{len(scored_evidence)} source(s) collectively contradict this "
-                "claim, with the strongest disagreement from reliable publishers."
+                f"{len(scored_evidence)} source(s) evaluated; directional evidence "
+                "contradicts this claim from reliable publishers."
             )
         else:
             verdict = "Insufficient Evidence"

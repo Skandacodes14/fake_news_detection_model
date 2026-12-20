@@ -26,6 +26,7 @@ Design decisions
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,9 @@ _nli_tokenizer: Any = None
 _nli_id2label: dict[int, str] = {}
 _embedder: Any = None           # SentenceTransformer instance
 _similarity_model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
-_nli_model_name: str = "cross-encoder/nli-deberta-v3-small"
+_nli_model_name: str = os.getenv(
+    "NLI_MODEL_NAME", "MoritzLaurer/DeBERTa-v3-base-mnli-fever-anli"
+).strip()
 
 
 def _load_nli() -> tuple[Any, Any, dict[int, str]]:
@@ -92,6 +95,28 @@ def _load_embedder() -> Any:
     cannot be loaded.
     """
     global _embedder
+
+    if _embedder is not None:
+        return _embedder
+
+    try:
+        from sentence_transformers import SentenceTransformer  # type: ignore
+    except ImportError:
+        logger.warning(
+            "sentence-transformers is not installed; similarity scoring will "
+            "fall back to retrieval-provided similarity_score."
+        )
+        return None
+
+    try:
+        _embedder = SentenceTransformer(_similarity_model_name)
+        logger.info("Loaded embedding model %s", _similarity_model_name)
+        return _embedder
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Failed to load embedding model %s: %s", _similarity_model_name, exc
+        )
+        return None
 
 
 def _compute_similarity(claim: str, snippets: list[str]) -> list[float]:
@@ -172,12 +197,27 @@ def _nli_predict(
                 else:
                     label = "neutral"
                 confidence = float(max(0.0, min(1.0, prob[idx].item())))
+                # Guard against truncated-snippet false contradictions when confidence is low
+                if label == "contradiction" and confidence < 0.72:
+                    label = "neutral"
+                    confidence = float(max(0.0, min(1.0, prob[idx].item())))
                 results.append((label, confidence))
 
         return results
     except Exception as exc:  # noqa: BLE001
         logger.warning("NLI inference failed: %s", exc)
         return [("neutral", 0.0)] * len(snippets)
+
+
+def _build_premise(candidate: dict) -> str:
+    """Combine article title and snippet without duplicating the title."""
+    title = str(candidate.get("title", "") or "").strip()
+    snippet = str(candidate.get("snippet", "") or "").strip()
+    if title and snippet:
+        if title.lower() in snippet.lower():
+            return snippet
+        return f"{title}. {snippet}"
+    return snippet or title
 
 
 def score_evidence(claim: str, candidates: list[dict]) -> list[dict]:
@@ -208,13 +248,13 @@ def score_evidence(claim: str, candidates: list[dict]) -> list[dict]:
     if not candidates:
         return []
 
-    snippets = [str(c.get("snippet", "") or "") for c in candidates]
+    premises = [_build_premise(c) for c in candidates]
 
-    # NLI: premise = snippet, hypothesis = claim
-    nli_results = _nli_predict(claim, snippets)
+    # NLI: premise = title + snippet, hypothesis = claim
+    nli_results = _nli_predict(claim, premises)
 
     # Semantic similarity
-    sim_scores = _compute_similarity(claim, snippets)
+    sim_scores = _compute_similarity(claim, premises)
 
     scored: list[dict] = []
     for idx, candidate in enumerate(candidates):
@@ -234,25 +274,3 @@ def score_evidence(claim: str, candidates: list[dict]) -> list[dict]:
         scored.append(item)
 
     return scored
-
-    if _embedder is not None:
-        return _embedder
-
-    try:
-        from sentence_transformers import SentenceTransformer  # type: ignore
-    except ImportError:
-        logger.warning(
-            "sentence-transformers is not installed; similarity scoring will "
-            "fall back to retrieval-provided similarity_score."
-        )
-        return None
-
-    try:
-        _embedder = SentenceTransformer(_similarity_model_name)
-        logger.info("Loaded embedding model %s", _similarity_model_name)
-        return _embedder
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "Failed to load embedding model %s: %s", _similarity_model_name, exc
-        )
-        return None

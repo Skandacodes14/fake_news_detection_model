@@ -179,15 +179,16 @@ def run_verification_pipeline(claim: str, max_sources: int = 5) -> dict[str, Any
     if isinstance(prep_result, dict):
         cleaned_claim = prep_result.get("cleaned_claim", claim)
         search_query = prep_result.get("query", cleaned_claim)
+        search_queries = prep_result.get("queries") or [search_query]
     else:
         cleaned_claim = claim
-        search_query = str(prep_result)
+        search_queries = [str(prep_result)]
 
     candidates = retrieve_evidence(
-                claim=cleaned_claim,
-                queries=[search_query],
-                top_k=max_sources * 2
-            )
+        claim=cleaned_claim,
+        queries=search_queries,
+        top_k=max_sources * 2,
+    )
     scored_evidence = score_evidence(cleaned_claim, candidates)
     aggregated = aggregate_verdict(cleaned_claim, scored_evidence)
 

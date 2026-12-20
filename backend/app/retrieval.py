@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import numpy as np
 import requests
@@ -10,6 +12,7 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from app.config import (
     API_TIMEOUT_SECONDS,
+    BLOCKED_DOMAINS,
     DEFAULT_RELIABILITY_SCORE,
     EMBEDDING_MODEL_NAME,
     MAX_CANDIDATE_ARTICLES,
@@ -18,8 +21,13 @@ from app.config import (
     NEWS_API_KEY,
     NEWS_API_URL,
     REDUNDANCY_THRESHOLD,
+    SEARCH_PROVIDER,
+    SERPER_API_KEY,
+    SERPER_API_URL,
+    SERPER_NEWS_URL,
     TOP_K_EVIDENCE,
     TRUSTED_DOMAINS,
+    TRUSTED_SOURCES_ONLY,
     USE_MOCK_CACHE,
 )
 
@@ -36,28 +44,83 @@ def get_embedder() -> SentenceTransformer:
     return _embedder
 
 
+def _extract_host(url: str) -> str:
+    """Return normalized lowercase hostname without leading 'www.'."""
+    try:
+        host = urlparse((url or "").strip()).netloc.lower()
+    except Exception:
+        return ""
+    host = host.split(":")[0]
+    return host.removeprefix("www.")
+
+
+def _host_matches(host: str, domain: str) -> bool:
+    return host == domain or host.endswith(f".{domain}")
+
+
+def is_blocked_url(url: str) -> bool:
+    """Return True for video platforms, social media, and blocked domains."""
+    host = _extract_host(url)
+    if any(_host_matches(host, blocked) for blocked in BLOCKED_DOMAINS):
+        return True
+    path = urlparse((url or "").strip()).path.lower()
+    if host == "google.com" and path.startswith(("/goto", "/search", "/url")):
+        return True
+    return any(seg in path for seg in ("/video/", "/videos/", "/watch", "/shorts/", "/reel/"))
+
+
+def is_trusted_url(url: str) -> bool:
+    """Return True if URL is a trusted news outlet, Wikipedia, or official .gov/.int source."""
+    host = _extract_host(url)
+    if any(_host_matches(host, domain) for domain in TRUSTED_DOMAINS):
+        return True
+    return host.endswith((".gov", ".gov.in", ".gov.uk", ".int"))
+
+
 def get_publisher_score(url: str) -> float:
     """Return a reliability score in [0.0, 1.0] based on article URL domain."""
-    lower_url = (url or "").lower()
+    host = _extract_host(url)
     for domain, score in TRUSTED_DOMAINS.items():
-        if domain in lower_url:
+        if _host_matches(host, domain):
             return max(0.0, min(1.0, float(score)))
+    if host.endswith((".gov", ".gov.in", ".gov.uk", ".int")):
+        return 0.92
     return float(DEFAULT_RELIABILITY_SCORE)
 
 
-def _normalize_article(raw_item: dict[str, Any]) -> dict[str, Any] | None:
-    """Convert raw API article payload into a clean, uniform dictionary."""
+def _normalize_article(
+    raw_item: dict[str, Any],
+    require_trusted: bool = TRUSTED_SOURCES_ONLY,
+) -> dict[str, Any] | None:
+    """Convert raw NewsAPI or Serper.dev item into a clean, uniform dictionary."""
     title = (raw_item.get("title") or "").strip()
-    description = (raw_item.get("description") or "").strip()
-    url = (raw_item.get("url") or "").strip()
-    raw_date = raw_item.get("publishedAt") or raw_item.get("published_at")
+    description = (raw_item.get("description") or raw_item.get("snippet") or "").strip()
+    url = (raw_item.get("url") or raw_item.get("link") or "").strip()
+    if not url or is_blocked_url(url):
+        return None
+    if require_trusted and not is_trusted_url(url):
+        return None
+
+    raw_date = (
+        raw_item.get("publishedAt")
+        or raw_item.get("published_at")
+        or raw_item.get("date")
+    )
     published_at = str(raw_date).strip() or None if raw_date else None
 
     source_obj = raw_item.get("source")
     if isinstance(source_obj, dict):
-        publisher = (source_obj.get("name") or "Unknown").strip()
+        publisher = (source_obj.get("name") or "").strip()
+    elif isinstance(source_obj, str):
+        publisher = source_obj.strip()
     else:
-        publisher = str(raw_item.get("publisher") or "Unknown").strip()
+        publisher = str(raw_item.get("publisher") or "").strip()
+
+    if not publisher:
+        publisher = _extract_host(url) or "Unknown"
+
+    if any(b.split(".")[0] in publisher.lower() for b in ("youtube", "facebook", "channel 4", "channel4")):
+        return None
 
     # Combine title + description for richer semantic and NLI context
     if title and description and description.lower() not in title.lower():
@@ -65,7 +128,7 @@ def _normalize_article(raw_item: dict[str, Any]) -> dict[str, Any] | None:
     else:
         snippet = title or description
 
-    if not url or len(snippet) < 20:
+    if len(snippet) < 20:
         return None
 
     return {
@@ -78,19 +141,117 @@ def _normalize_article(raw_item: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def fetch_from_api(query: str, max_results: int = MAX_CANDIDATE_ARTICLES) -> list[dict[str, Any]]:
-    """Fetch candidate articles for a single search query from NewsAPI."""
-    clean_query = (query or "").strip()
-    if not clean_query or not NEWS_API_KEY:
+def _post_serper(
+    endpoint_url: str,
+    body: dict[str, Any],
+    require_trusted: bool,
+) -> list[dict[str, Any]]:
+    """Send a single POST request to a Serper endpoint and normalize results."""
+    headers = {
+        "X-API-KEY": SERPER_API_KEY,
+        "Content-Type": "application/json",
+    }
+    try:
+        response = requests.post(
+            endpoint_url,
+            json=body,
+            headers=headers,
+            timeout=API_TIMEOUT_SECONDS,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except requests.RequestException as exc:
+        logger.warning("Serper API request failed (%s): %s", endpoint_url, exc)
+        return []
+    except ValueError as exc:
+        logger.warning("Failed to parse Serper API JSON (%s): %s", endpoint_url, exc)
         return []
 
-    params = {
+    raw_articles = list(payload.get("news") or payload.get("organic") or [])
+
+    # Include Serper's knowledgeGraph / answerBox when backed by a non-blocked URL
+    kg = payload.get("knowledgeGraph")
+    if isinstance(kg, dict) and kg.get("description") and kg.get("descriptionLink"):
+        raw_articles.insert(
+            0,
+            {
+                "title": kg.get("title") or "Reference Summary",
+                "snippet": kg.get("description"),
+                "link": kg.get("descriptionLink"),
+                "source": kg.get("descriptionSource") or "",
+            },
+        )
+    ab = payload.get("answerBox")
+    if isinstance(ab, dict) and (ab.get("snippet") or ab.get("answer")) and ab.get("link"):
+        raw_articles.insert(
+            0,
+            {
+                "title": ab.get("title") or "Verified Summary",
+                "snippet": ab.get("snippet") or ab.get("answer"),
+                "link": ab.get("link"),
+            },
+        )
+
+    articles: list[dict[str, Any]] = []
+    for item in raw_articles:
+        normalized = _normalize_article(item, require_trusted=require_trusted)
+        if normalized:
+            articles.append(normalized)
+    return articles
+
+
+def _fetch_from_serper(clean_query: str, max_results: int) -> list[dict[str, Any]]:
+    """Fetch trusted news (/news + /search + trusted-site /search) via Serper."""
+    news_body = {
+        "q": clean_query,
+        "num": 10,
+        "gl": "us",
+        "hl": "en",
+    }
+    web_body = {
+        "q": f"{clean_query} -site:youtube.com -site:facebook.com -site:channel4.com",
+        "num": 10,
+        "gl": "us",
+        "hl": "en",
+    }
+    trusted_body = {
+        "q": (
+            f"{clean_query} "
+            "(site:reuters.com OR site:bbc.com OR site:thehindu.com "
+            "OR site:apnews.com OR site:wikipedia.org)"
+        ),
+        "num": 10,
+        "gl": "us",
+        "hl": "en",
+    }
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        news_future = executor.submit(
+            _post_serper, SERPER_NEWS_URL, news_body, TRUSTED_SOURCES_ONLY
+        )
+        web_future = executor.submit(
+            _post_serper, SERPER_API_URL, web_body, TRUSTED_SOURCES_ONLY
+        )
+        trusted_future = executor.submit(
+            _post_serper, SERPER_API_URL, trusted_body, TRUSTED_SOURCES_ONLY
+        )
+        combined = news_future.result() + web_future.result() + trusted_future.result()
+
+    return deduplicate_articles(combined)
+
+
+def _fetch_from_newsapi(clean_query: str, max_results: int) -> list[dict[str, Any]]:
+    """Fetch candidate articles for a single search query from NewsAPI."""
+    params: dict[str, Any] = {
         "q": clean_query,
         "language": "en",
         "sortBy": "relevancy",
-        "pageSize": max_results,
+        "pageSize": max(10, min(int(max_results), 30)),
         "apiKey": NEWS_API_KEY,
     }
+    if TRUSTED_SOURCES_ONLY:
+        news_domains = [d for d in TRUSTED_DOMAINS if "wikipedia" not in d]
+        params["domains"] = ",".join(news_domains)
 
     try:
         response = requests.get(NEWS_API_URL, params=params, timeout=API_TIMEOUT_SECONDS)
@@ -106,11 +267,41 @@ def fetch_from_api(query: str, max_results: int = MAX_CANDIDATE_ARTICLES) -> lis
     raw_articles = payload.get("articles") or []
     articles: list[dict[str, Any]] = []
     for item in raw_articles:
-        normalized = _normalize_article(item)
+        normalized = _normalize_article(item, require_trusted=TRUSTED_SOURCES_ONLY)
         if normalized:
             articles.append(normalized)
 
     return articles
+
+
+def fetch_from_api(query: str, max_results: int = MAX_CANDIDATE_ARTICLES) -> list[dict[str, Any]]:
+    """Fetch trusted articles from Serper.dev and NewsAPI in parallel when available."""
+    clean_query = (query or "").strip()
+    if not clean_query:
+        return []
+
+    tasks = []
+    if SEARCH_PROVIDER in ("serper", "all") and SERPER_API_KEY:
+        tasks.append(("serper", _fetch_from_serper))
+    if SEARCH_PROVIDER in ("newsapi", "all") and NEWS_API_KEY:
+        tasks.append(("newsapi", _fetch_from_newsapi))
+    elif SEARCH_PROVIDER == "serper" and NEWS_API_KEY:
+        # Also pull NewsAPI in parallel when key is present to gather more trusted articles
+        tasks.append(("newsapi", _fetch_from_newsapi))
+
+    if not tasks:
+        return []
+
+    if len(tasks) == 1:
+        return tasks[0][1](clean_query, max_results)
+
+    combined: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=len(tasks)) as executor:
+        futures = [executor.submit(fn, clean_query, max_results) for _, fn in tasks]
+        for fut in futures:
+            combined.extend(fut.result())
+
+    return deduplicate_articles(combined)
 
 
 def deduplicate_articles(articles: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -262,7 +453,7 @@ def retrieve_evidence(
         fetched = fetch_from_api(q)
         collected.extend(fetched)
         unique_so_far = deduplicate_articles(collected)
-        if len(unique_so_far) >= MAX_CANDIDATE_ARTICLES:
+        if len(unique_so_far) >= min(MAX_CANDIDATE_ARTICLES, max(top_k, 3)):
             break
 
     if not collected:
