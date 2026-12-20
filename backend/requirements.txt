@@ -13,4 +13,4 @@ numpy
 transformers>=4.30.0
 sentence-transformers>=2.2.0
 # torch  (already installed: torch 2.13.0)
-# requests  (already installed: requests 2.34.2)
+requests>=2.31.0

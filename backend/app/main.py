@@ -261,6 +261,7 @@ def health_check() -> HealthResponse:
             _load_pipeline_callables()
             ready = True
         except PipelineNotReadyError:
+            logger.exception("NLP pipeline initialization failed")
             ready = False
 
     return HealthResponse(
