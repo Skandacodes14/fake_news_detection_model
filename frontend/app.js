@@ -14,6 +14,39 @@
 const API_BASE = "http://127.0.0.1:8000";
 const DEFAULT_MAX_SOURCES = 10; // Backend VerifyRequest accepts 1..20
 
+// Supabase Auth configuration (Project URL without /rest/v1/ + public anon key)
+const SUPABASE_URL = "https://qbrecvpomzmdknkkrnuq.supabase.co";
+const SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFicmVjdnBvbXptZGtua2tybnVxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc4MTg4MjYsImV4cCI6MjExMzM5NDgyNn0.MG4JGUMV7HU6dOkgrid9KP6huh4ppZIJGqYNs2jdGgg";
+const supabaseClient =
+  window.supabase && typeof window.supabase.createClient === "function"
+    ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+    : null;
+
+function mapSupabaseUser(sbUser) {
+  if (!sbUser) return null;
+  const meta = sbUser.user_metadata || {};
+  const email = sbUser.email || "";
+  const rawName =
+    meta.username ||
+    meta.full_name ||
+    meta.name ||
+    (email ? email.split("@")[0] : "member");
+  const safeUsername =
+    String(rawName)
+      .trim()
+      .replace(/\s+/g, "_")
+      .replace(/[^a-zA-Z0-9_.-]/g, "")
+      .slice(0, 24) || "member";
+  return {
+    username: safeUsername,
+    displayName: meta.full_name || meta.name || safeUsername,
+    email,
+    createdAt: sbUser.created_at || new Date().toISOString(),
+    provider: (sbUser.app_metadata && sbUser.app_metadata.provider) || "supabase",
+  };
+}
+
 const STORAGE_KEYS = {
   theme: "verifact-theme",
   users: "verifact-users",
@@ -410,32 +443,41 @@ function setupAuthController(config) {
 
       if (!usernameInput || !passwordInput) {
         if (loginFeedback) {
-          loginFeedback.textContent = "Please enter both your username and password.";
+          loginFeedback.textContent = "Please enter both your email address and password.";
         }
         return;
       }
 
-      const users = getUsersMap();
-      const record = users[usernameInput.toLowerCase()];
-      if (!record) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(usernameInput)) {
         if (loginFeedback) {
-          loginFeedback.textContent =
-            "No account found with that username. Switch to Create Account to register.";
+          loginFeedback.textContent = "Please enter a valid email address.";
         }
+        if (loginUsername) loginUsername.focus();
         return;
       }
 
-      const candidateHash = await hashPassword(passwordInput, record.username.toLowerCase());
-      if (candidateHash !== record.passwordHash) {
+      if (!supabaseClient) {
         if (loginFeedback) {
-          loginFeedback.textContent = "Incorrect password. Please try again.";
+          loginFeedback.textContent = "Authentication service is unavailable. Please refresh and try again.";
         }
-        if (loginPassword) loginPassword.focus();
         return;
       }
 
-      reset();
-      if (typeof config.onSuccess === "function") config.onSuccess(record);
+      const { data, error } = await supabaseClient.auth.signInWithPassword({
+        email: usernameInput,
+        password: passwordInput,
+      });
+      if (error) {
+        if (loginFeedback) loginFeedback.textContent = error.message;
+        return;
+      }
+      if (data && data.user) {
+        reset();
+        if (typeof config.onSuccess === "function") {
+          config.onSuccess(mapSupabaseUser(data.user));
+        }
+        return;
+      }
     });
   }
 
@@ -459,10 +501,9 @@ function setupAuthController(config) {
         return;
       }
 
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         if (registerFeedback) {
-          registerFeedback.textContent =
-            "Please enter a valid email address or leave the email field blank.";
+          registerFeedback.textContent = "Please enter a valid email address.";
         }
         if (regEmail) regEmail.focus();
         return;
@@ -474,6 +515,37 @@ function setupAuthController(config) {
         }
         if (regPassword) regPassword.focus();
         return;
+      }
+
+      if (email && supabaseClient) {
+        const { data, error } = await supabaseClient.auth.signUp({
+          email,
+          password,
+          options: {
+            data: {
+              username,
+              full_name: displayName || username,
+            },
+          },
+        });
+        if (error) {
+          if (registerFeedback) registerFeedback.textContent = error.message;
+          return;
+        }
+        if (data && data.user && !data.session) {
+          if (registerFeedback) {
+            registerFeedback.textContent =
+              "Account created! Please check your email to confirm, then log in.";
+          }
+          return;
+        }
+        if (data && data.user && data.session) {
+          reset();
+          if (typeof config.onSuccess === "function") {
+            config.onSuccess(mapSupabaseUser(data.user));
+          }
+          return;
+        }
       }
 
       const key = username.toLowerCase();
@@ -796,7 +868,14 @@ if ($("account-open-history")) {
 }
 
 if ($("account-logout-btn")) {
-  $("account-logout-btn").addEventListener("click", () => {
+  $("account-logout-btn").addEventListener("click", async () => {
+    if (supabaseClient) {
+      try {
+        await supabaseClient.auth.signOut();
+      } catch (err) {
+        /* ignore signOut network errors and still return to entry screen */
+      }
+    }
     closeDialog($("account-dialog"));
     returnToEntryScreen();
   });
@@ -1428,7 +1507,19 @@ if ($("verify-form")) {
 // ----------------------------------------------------------------------------
 // App Boot Sequence: Prepare initial screen -> Play Intro -> Focus Login
 // ----------------------------------------------------------------------------
-function resolveInitialView() {
+async function resolveInitialView() {
+  if (supabaseClient) {
+    try {
+      const { data } = await supabaseClient.auth.getSession();
+      if (data && data.session && data.session.user) {
+        enterWorkspace(mapSupabaseUser(data.session.user), { preserveView: false });
+        return;
+      }
+    } catch (err) {
+      /* fall through to local session check */
+    }
+  }
+
   const mode = safeGetSession(STORAGE_KEYS.sessionMode);
   const savedUsername = safeGetSession(STORAGE_KEYS.sessionUser);
   if (mode === "auth" && savedUsername) {
@@ -1448,6 +1539,15 @@ function resolveInitialView() {
 function initApp() {
   updateCharCount();
   resolveInitialView();
+
+  if (supabaseClient) {
+    supabaseClient.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_IN" && session && session.user) {
+        closeDialog($("auth-dialog"));
+        enterWorkspace(mapSupabaseUser(session.user), { preserveView: Boolean(currentUser) });
+      }
+    });
+  }
 
   const onIntroComplete = () => {
     if ($("entry-screen") && !$("entry-screen").hidden) {

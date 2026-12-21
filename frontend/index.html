@@ -20,6 +20,8 @@
 
   <!-- Load saved light/dark preference before painting the body -->
   <script src="theme.js"></script>
+  <!-- Supabase Auth SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body class="intro-active">
   <!--
@@ -197,8 +199,8 @@
         <!-- Login Form -->
         <form id="entry-login-form" class="auth-form" role="tabpanel" aria-labelledby="entry-tab-login" novalidate>
           <div class="form-field">
-            <label class="field-label" for="entry-login-username">Username</label>
-            <input id="entry-login-username" type="text" autocomplete="username" placeholder="Enter your username" required>
+            <label class="field-label" for="entry-login-username">Email <span class="req">*</span></label>
+            <input id="entry-login-username" type="email" autocomplete="email" placeholder="Enter your email" required>
           </div>
 
           <div class="form-field">
@@ -232,8 +234,8 @@
               <input id="entry-reg-name" type="text" autocomplete="name" placeholder="Optional">
             </div>
             <div class="form-field">
-              <label class="field-label" for="entry-reg-email">Email</label>
-              <input id="entry-reg-email" type="email" autocomplete="email" placeholder="Optional">
+              <label class="field-label" for="entry-reg-email">Email <span class="req">*</span></label>
+              <input id="entry-reg-email" type="email" autocomplete="email" placeholder="you@example.com" required>
             </div>
           </div>
 
@@ -263,7 +265,7 @@
               <path d="M5 12h14M13 5l7 7-7 7"/>
             </svg>
           </button>
-          <p class="auth-storage-note">Accounts and verification history are saved locally in this browser until backend authentication is connected.</p>
+          <p class="auth-storage-note">Sign in with email via Supabase, or use local browser accounts.</p>
         </div>
       </div>
     </div>
@@ -683,8 +685,8 @@
 
       <form id="auth-login-form" class="auth-form" role="tabpanel" aria-labelledby="auth-tab-login" novalidate>
         <div class="form-field">
-          <label class="field-label" for="login-username">Username</label>
-          <input id="login-username" type="text" autocomplete="username" placeholder="Enter your username" required>
+          <label class="field-label" for="login-username">Email <span class="req">*</span></label>
+          <input id="login-username" type="email" autocomplete="email" placeholder="Enter your email" required>
         </div>
 
         <div class="form-field">
@@ -714,8 +716,8 @@
             <input id="reg-name" type="text" autocomplete="name" placeholder="Optional">
           </div>
           <div class="form-field">
-            <label class="field-label" for="reg-email">Email</label>
-            <input id="reg-email" type="email" autocomplete="email" placeholder="Optional">
+            <label class="field-label" for="reg-email">Email <span class="req">*</span></label>
+            <input id="reg-email" type="email" autocomplete="email" placeholder="you@example.com" required>
           </div>
         </div>
 
@@ -734,7 +736,7 @@
         </div>
       </form>
 
-      <p class="auth-storage-note">Accounts and verification history are saved locally in this browser until backend authentication is connected.</p>
+      <p class="auth-storage-note">Sign in with email via Supabase, or use local browser accounts.</p>
     </div>
   </dialog>
 

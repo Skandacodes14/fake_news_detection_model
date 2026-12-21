@@ -2,28 +2,28 @@
   "total_samples": 12,
   "evaluated_samples": 12,
   "failed_samples": 0,
-  "accuracy": 0.6667,
+  "accuracy": 0.5833,
   "macro_metrics": {
-    "precision": 0.525,
-    "recall": 0.6667,
-    "f1": 0.5804
+    "precision": 0.5,
+    "recall": 0.5833,
+    "f1": 0.5125
   },
   "weighted_metrics": {
-    "precision": 0.525,
-    "recall": 0.6667,
-    "f1": 0.5804
+    "precision": 0.5,
+    "recall": 0.5833,
+    "f1": 0.5125
   },
   "per_class": {
     "Supported": {
       "precision": 1.0,
-      "recall": 1.0,
-      "f1-score": 1.0,
+      "recall": 0.6666666666666666,
+      "f1-score": 0.8,
       "support": 3.0
     },
     "Contradicted": {
-      "precision": 0.5,
+      "precision": 0.4,
       "recall": 0.6666666666666666,
-      "f1-score": 0.5714285714285714,
+      "f1-score": 0.5,
       "support": 3.0
     },
     "Conflicting Evidence": {
@@ -38,26 +38,26 @@
       "f1-score": 0.75,
       "support": 3.0
     },
-    "accuracy": 0.6666666666666666,
+    "accuracy": 0.5833333333333334,
     "macro avg": {
-      "precision": 0.525,
-      "recall": 0.6666666666666666,
-      "f1-score": 0.5803571428571428,
+      "precision": 0.5,
+      "recall": 0.5833333333333333,
+      "f1-score": 0.5125,
       "support": 12.0
     },
     "weighted avg": {
-      "precision": 0.525,
-      "recall": 0.6666666666666666,
-      "f1-score": 0.5803571428571429,
+      "precision": 0.5,
+      "recall": 0.5833333333333334,
+      "f1-score": 0.5125000000000001,
       "support": 12.0
     }
   },
   "latency": {
-    "mean_ms": 19003.11,
-    "median_ms": 21762.04,
-    "p95_ms": 26329.88,
-    "min_ms": 5789.26,
-    "max_ms": 28689.03
+    "mean_ms": 8698.74,
+    "median_ms": 8813.58,
+    "p95_ms": 11636.06,
+    "min_ms": 5717.76,
+    "max_ms": 12417.78
   },
   "errors": []
 }
