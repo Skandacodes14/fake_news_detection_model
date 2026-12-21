@@ -56,7 +56,11 @@ def preprocess_claim(claim: str) -> dict:
     # 2. Build retrieval-focused query preserving meaning-critical tokens
     query = _build_search_query(cleaned)
     fallback_query = _build_fallback_query(cleaned, query)
-    queries = [query] if not fallback_query or fallback_query == query else [query, fallback_query]
+    queries: list[str] = []
+    for candidate in (query, fallback_query, cleaned):
+        candidate = candidate.strip()
+        if candidate and candidate not in queries:
+            queries.append(candidate)
 
     return {
         "cleaned_claim": cleaned,

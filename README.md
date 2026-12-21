@@ -96,9 +96,27 @@ MOCK_PIPELINE=1 uvicorn app.main:app --app-dir backend --reload
 
 ## Running Evaluation Benchmarks
 
+The evaluation dataset format, evidence-provenance fields, annotation checklist,
+and split guidance are documented in [data/README.md](data/README.md). The
+existing `data/sample_claims.json` is a small starter set, not a reviewed
+benchmark; do not treat its scores as representative model accuracy until each
+claim has been source-reviewed. Category metrics are included in the JSON
+evaluation report. Use `--split development` while tuning and reserve
+`--split test` for final checks.
+
 Evaluate directly in Python:
 ```bash
 python backend/evaluation/evaluation_pipeline.py --mode direct
+```
+
+Evaluate only the development split:
+```bash
+python backend/evaluation/evaluation_pipeline.py --mode direct --split development
+```
+
+Evaluate the locked test split:
+```bash
+python backend/evaluation/evaluation_pipeline.py --mode direct --split test
 ```
 
 Evaluate against a running server (`http://127.0.0.1:8000/verify`) and save a JSON report:

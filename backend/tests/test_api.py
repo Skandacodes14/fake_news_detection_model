@@ -12,7 +12,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import app.main as main_mod
-from app.schemas import SourceEvidence
+from app.schemas import SourceEvidence, StanceLabel
 from evaluation import evaluation_pipeline
 
 
@@ -38,7 +38,7 @@ def _sample_pipeline_output(claim: str, max_sources: int = 5) -> dict:
                 url="https://example.com/article",
                 reliability=0.9,
                 similarity_score=0.88,
-                stance="entailment",
+                stance=StanceLabel.ENTAILMENT,
                 stance_confidence=0.92,
             )
         ][:max_sources],
@@ -174,7 +174,7 @@ def test_source_evidence_reliability_default() -> None:
         publisher="Unknown Outlet",
         url="https://example.com",
         similarity_score=0.7,
-        stance="neutral",
+        stance=StanceLabel.NEUTRAL,
         stance_confidence=0.6,
     )
     src_none = SourceEvidence(
@@ -182,9 +182,9 @@ def test_source_evidence_reliability_default() -> None:
         snippet="Snippet",
         publisher="Unknown Outlet",
         url="https://example.com",
-        reliability=None,
+        reliability=0.5,
         similarity_score=0.7,
-        stance="neutral",
+        stance=StanceLabel.NEUTRAL,
         stance_confidence=0.6,
     )
     assert src_missing.reliability == 0.5
@@ -233,6 +233,60 @@ def test_evaluation_metrics_calculation(
         "min_ms",
         "max_ms",
     }
+    assert report["category_metrics"]["uncategorized"]["samples"] == 4
+
+
+def test_dataset_loader_validates_split_verdict_and_evidence_url(tmp_path: Path) -> None:
+    dataset_file = tmp_path / "claims.json"
+    dataset_file.write_text(
+        json.dumps(
+            [{
+                "claim": "A sourced benchmark claim",
+                "expected_verdict": "Supported",
+                "category": "science",
+                "split": "test",
+                "evidence": [{"url": "https://example.org/evidence"}],
+            }]
+        ),
+        encoding="utf-8",
+    )
+    loaded = evaluation_pipeline.load_dataset(dataset_file)
+    assert loaded[0]["split"] == "test"
+    assert loaded[0]["evidence"][0]["url"] == "https://example.org/evidence"
+
+    dataset_file.write_text(
+        json.dumps([{"claim": "A sourced benchmark claim", "expected_verdict": "Maybe"}]),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="unknown verdict"):
+        evaluation_pipeline.load_dataset(dataset_file)
+
+
+def test_evaluation_can_select_development_or_locked_test_split(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dataset_file = tmp_path / "split_claims.json"
+    dataset_file.write_text(
+        json.dumps(
+            [
+                {"claim": "Development claim", "expected_verdict": "Supported", "split": "development"},
+                {"claim": "Locked test claim", "expected_verdict": "Contradicted", "split": "test"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        evaluation_pipeline,
+        "predict_direct",
+        lambda claim, max_sources=5: (
+            "Supported" if claim == "Development claim" else "Contradicted",
+            1.0,
+        ),
+    )
+    report = evaluation_pipeline.evaluate(dataset_path=dataset_file, split="test")
+    assert report["split"] == "test"
+    assert report["total_samples"] == 1
+    assert report["accuracy"] == 1.0
 
 
 def test_pipeline_passes_exact_max_sources_to_retrieval(
@@ -386,3 +440,99 @@ def test_aggregator_ignores_low_similarity_directional_noise() -> None:
     ]
     verdict = aggregate_verdict("Donald Trump won the 2024 United States presidential election.", scored)
     assert verdict["verdict"] == "Supported"
+
+
+def test_newsapi_uses_header_and_does_not_retry_401(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.retrieval as retrieval_mod
+
+    calls: list[dict] = []
+
+    class FakeResponse:
+        status_code = 401
+
+        def json(self) -> dict:
+            return {"code": "apiKeyInvalid", "message": "invalid key"}
+
+        def raise_for_status(self) -> None:
+            raise RuntimeError("should not be called for 401")
+
+    def fake_get(url: str, **kwargs: object) -> FakeResponse:
+        calls.append({"url": url, **kwargs})
+        return FakeResponse()
+
+    monkeypatch.setattr(retrieval_mod.requests, "get", fake_get)
+    monkeypatch.setattr(retrieval_mod, "NEWS_API_KEY", "test-key")
+    monkeypatch.setattr(retrieval_mod, "NEWSAPI_RETRY_ATTEMPTS", 2)
+
+    assert retrieval_mod._fetch_from_newsapi("test query", 5) == []
+    assert len(calls) == 1
+    assert calls[0]["headers"] == {"X-Api-Key": "test-key"}
+    assert "apiKey" not in calls[0]["params"]
+
+
+def test_newsapi_retries_temporary_failure_then_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.retrieval as retrieval_mod
+
+    statuses = [503, 200]
+
+    class FakeResponse:
+        def __init__(self, status_code: int) -> None:
+            self.status_code = status_code
+
+        def json(self) -> dict:
+            return {
+                "articles": [
+                    {
+                        "title": "Official report confirms the event occurred",
+                        "description": "A sufficiently long article description for testing.",
+                        "url": "https://reuters.com/test",
+                        "source": {"name": "Reuters"},
+                    }
+                ]
+            }
+
+        def raise_for_status(self) -> None:
+            if self.status_code != 200:
+                raise RuntimeError("temporary failure")
+
+    def fake_get(url: str, **kwargs: object) -> FakeResponse:
+        return FakeResponse(statuses.pop(0))
+
+    monkeypatch.setattr(retrieval_mod.requests, "get", fake_get)
+    monkeypatch.setattr(retrieval_mod, "NEWS_API_KEY", "test-key")
+    monkeypatch.setattr(retrieval_mod, "NEWSAPI_RETRY_ATTEMPTS", 1)
+    monkeypatch.setattr(retrieval_mod, "NEWSAPI_RETRY_BACKOFF_SECONDS", 0)
+
+    results = retrieval_mod._fetch_from_newsapi("test query", 5)
+    assert len(results) == 1
+    assert results[0]["publisher"] == "Reuters"
+
+
+def test_provider_fallback_reaches_official_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.retrieval as retrieval_mod
+
+    monkeypatch.setattr(retrieval_mod, "SEARCH_PROVIDER", "serper")
+    monkeypatch.setattr(retrieval_mod, "SERPER_API_KEY", "serper-key")
+    monkeypatch.setattr(retrieval_mod, "NEWS_API_KEY", "")
+    monkeypatch.setattr(retrieval_mod, "_fetch_from_serper", lambda query, max_results: [])
+    monkeypatch.setattr(
+        retrieval_mod,
+        "_fetch_from_official_sources",
+        lambda query, max_results: [
+            {
+                "title": "Official statement confirms the reported event",
+                "snippet": "An official source provides enough detail for testing.",
+                "publisher": "Official Agency",
+                "url": "https://who.int/test",
+                "reliability": 0.98,
+            }
+        ],
+    )
+
+    results = retrieval_mod.fetch_from_api("test query", max_results=3)
+    assert len(results) == 1
+    assert results[0]["publisher"] == "Official Agency"

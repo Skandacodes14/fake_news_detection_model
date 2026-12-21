@@ -5,6 +5,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -25,8 +26,11 @@ from app.config import (
     MAX_PREMISE_CHARS,
     MIN_RELEVANCE_THRESHOLD,
     MOCK_CACHE_PATH,
+    NEWSAPI_RETRY_ATTEMPTS,
+    NEWSAPI_RETRY_BACKOFF_SECONDS,
     NEWS_API_KEY,
     NEWS_API_URL,
+    OFFICIAL_DOMAINS,
     REDUNDANCY_THRESHOLD,
     SEARCH_PROVIDER,
     SERPER_API_KEY,
@@ -255,21 +259,69 @@ def _fetch_from_newsapi(clean_query: str, max_results: int) -> list[dict[str, An
         "language": "en",
         "sortBy": "relevancy",
         "pageSize": max(10, min(int(max_results), 30)),
-        "apiKey": NEWS_API_KEY,
     }
     if TRUSTED_SOURCES_ONLY:
         news_domains = [d for d in TRUSTED_DOMAINS if "wikipedia" not in d]
         params["domains"] = ",".join(news_domains)
 
-    try:
-        response = requests.get(NEWS_API_URL, params=params, timeout=API_TIMEOUT_SECONDS)
-        response.raise_for_status()
-        payload = response.json()
-    except requests.RequestException as exc:
-        logger.warning("News API request failed for query '%s': %s", clean_query, exc)
-        return []
-    except ValueError as exc:
-        logger.warning("Failed to parse News API JSON for query '%s': %s", clean_query, exc)
+    headers = {"X-Api-Key": NEWS_API_KEY}
+    attempts = max(1, NEWSAPI_RETRY_ATTEMPTS + 1)
+    for attempt in range(attempts):
+        try:
+            response = requests.get(
+                NEWS_API_URL,
+                params=params,
+                headers=headers,
+                timeout=API_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException as exc:
+            if attempt + 1 >= attempts:
+                logger.warning(
+                    "NewsAPI request failed after %s attempt(s) for query '%s': %s",
+                    attempt + 1,
+                    clean_query,
+                    exc,
+                )
+                return []
+            time.sleep(NEWSAPI_RETRY_BACKOFF_SECONDS * (2**attempt))
+            continue
+
+        if response.status_code == 401:
+            try:
+                error_payload = response.json()
+            except ValueError:
+                error_payload = {}
+            logger.error(
+                "NewsAPI authentication failed: code=%s message=%s. "
+                "Check NEWS_API_KEY; the query was not retried.",
+                error_payload.get("code", "unknown"),
+                error_payload.get("message", "Unauthorized"),
+            )
+            return []
+
+        if response.status_code == 429 or response.status_code >= 500:
+            if attempt + 1 < attempts:
+                time.sleep(NEWSAPI_RETRY_BACKOFF_SECONDS * (2**attempt))
+                continue
+
+        try:
+            response.raise_for_status()
+            payload = response.json()
+        except requests.RequestException as exc:
+            logger.warning(
+                "NewsAPI request failed with status %s for query '%s': %s",
+                response.status_code,
+                clean_query,
+                exc,
+            )
+            return []
+        except ValueError as exc:
+            logger.warning(
+                "Failed to parse NewsAPI JSON for query '%s': %s", clean_query, exc
+            )
+            return []
+        break
+    else:
         return []
 
     raw_articles = payload.get("articles") or []
@@ -282,34 +334,60 @@ def _fetch_from_newsapi(clean_query: str, max_results: int) -> list[dict[str, An
     return articles
 
 
+def _fetch_from_official_sources(
+    clean_query: str, max_results: int
+) -> list[dict[str, Any]]:
+    """Use an available provider to search a small set of official domains."""
+    official_sites = " OR ".join(f"site:{domain}" for domain in OFFICIAL_DOMAINS)
+    official_query = f"{clean_query} ({official_sites})"
+
+    if SERPER_API_KEY and SEARCH_PROVIDER in ("serper", "all"):
+        body = {
+            "q": official_query,
+            "num": min(max(5, int(max_results)), 10),
+            "gl": "us",
+            "hl": "en",
+        }
+        return _post_serper(SERPER_API_URL, body, require_trusted=True)
+
+    if NEWS_API_KEY and SEARCH_PROVIDER in ("newsapi", "all", "serper"):
+        return _fetch_from_newsapi(official_query, max_results)
+
+    return []
+
+
 def fetch_from_api(query: str, max_results: int = MAX_CANDIDATE_ARTICLES) -> list[dict[str, Any]]:
-    """Fetch trusted articles from Serper.dev and NewsAPI in parallel when available."""
+    """Fetch articles with provider fallback and an official-source fallback."""
     clean_query = (query or "").strip()
     if not clean_query:
         return []
 
-    tasks = []
+    providers: list[tuple[str, Any]] = []
     if SEARCH_PROVIDER in ("serper", "all") and SERPER_API_KEY:
-        tasks.append(("serper", _fetch_from_serper))
+        providers.append(("serper", _fetch_from_serper))
     if SEARCH_PROVIDER in ("newsapi", "all") and NEWS_API_KEY:
-        tasks.append(("newsapi", _fetch_from_newsapi))
+        providers.append(("newsapi", _fetch_from_newsapi))
     elif SEARCH_PROVIDER == "serper" and NEWS_API_KEY:
-        # Also pull NewsAPI in parallel when key is present to gather more trusted articles
-        tasks.append(("newsapi", _fetch_from_newsapi))
+        # Use NewsAPI as the ordered fallback when Serper is the primary provider.
+        providers.append(("newsapi", _fetch_from_newsapi))
 
-    if not tasks:
+    if not providers:
         return []
 
-    if len(tasks) == 1:
-        return tasks[0][1](clean_query, max_results)
-
     combined: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=len(tasks)) as executor:
-        futures = [executor.submit(fn, clean_query, max_results) for _, fn in tasks]
-        for fut in futures:
-            combined.extend(fut.result())
+    minimum_results = min(max(3, int(max_results)), 3)
+    for provider_name, provider in providers:
+        provider_articles = provider(clean_query, max_results)
+        combined.extend(provider_articles)
+        if len(deduplicate_articles(combined)) >= minimum_results:
+            logger.info("Retrieved evidence from %s", provider_name)
+            break
 
-    return deduplicate_articles(combined)
+    unique = deduplicate_articles(combined)
+    if len(unique) < minimum_results:
+        unique.extend(_fetch_from_official_sources(clean_query, max_results))
+
+    return deduplicate_articles(unique)
 
 
 def deduplicate_articles(articles: list[dict[str, Any]]) -> list[dict[str, Any]]:

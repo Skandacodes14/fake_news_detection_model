@@ -49,13 +49,48 @@ def load_dataset(dataset_path: Path) -> list[dict[str, Any]]:
 
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(records):
+        if not isinstance(item, dict):
+            raise ValueError(f"Record at index {idx} must be a JSON object.")
         claim = item.get("claim")
         expected = item.get("expected_verdict") or item.get("label")
         if not claim or not expected:
             raise ValueError(
                 f"Record at index {idx} is missing 'claim' or 'expected_verdict'."
             )
-        normalized.append({"claim": claim, "expected_verdict": expected})
+        if not isinstance(claim, str) or not isinstance(expected, str):
+            raise ValueError(f"Record at index {idx} claim and verdict must be strings.")
+        if expected not in VERDICT_LABELS:
+            raise ValueError(
+                f"Record at index {idx} has unknown verdict {expected!r}; "
+                f"expected one of {VERDICT_LABELS}."
+            )
+        split = item.get("split", "development")
+        if split not in ("development", "test"):
+            raise ValueError(
+                f"Record at index {idx} has invalid split {split!r}; "
+                "use 'development' or 'test'."
+            )
+        category = item.get("category", "uncategorized")
+        if not isinstance(category, str) or not category.strip():
+            raise ValueError(f"Record at index {idx} category must be a non-empty string.")
+        evidence = item.get("evidence", [])
+        if not isinstance(evidence, list):
+            raise ValueError(f"Record at index {idx} evidence must be a list.")
+        for evidence_idx, source in enumerate(evidence):
+            if not isinstance(source, dict) or not source.get("url"):
+                raise ValueError(
+                    f"Record at index {idx} evidence item {evidence_idx} "
+                    "must be an object with a source URL."
+                )
+        normalized.append(
+            {
+                **item,
+                "claim": claim.strip(),
+                "expected_verdict": expected,
+                "category": category.strip(),
+                "split": split,
+            }
+        )
 
     return normalized
 
@@ -136,14 +171,22 @@ def evaluate(
     mode: str = "direct",
     api_url: str = "http://127.0.0.1:8000/verify",
     max_sources: int = 5,
+    split: str = "all",
 ) -> dict[str, Any]:
     """Run the full evaluation benchmark and return structured metrics."""
     records = load_dataset(dataset_path)
+    if split not in ("all", "development", "test"):
+        raise ValueError("split must be 'all', 'development', or 'test'.")
+    if split != "all":
+        records = [record for record in records if record["split"] == split]
+    if not records:
+        raise ValueError(f"No records found for split {split!r} in {dataset_path}.")
 
     y_true: list[str] = []
     y_pred: list[str] = []
     latencies_ms: list[float] = []
     errors: list[dict[str, str]] = []
+    categories: list[str] = []
 
     for idx, record in enumerate(records, start=1):
         claim = record["claim"]
@@ -160,6 +203,7 @@ def evaluate(
             y_true.append(expected)
             y_pred.append(predicted)
             latencies_ms.append(latency_ms)
+            categories.append(record["category"])
             print(
                 f"[{idx}/{len(records)}] expected={expected!r} "
                 f"predicted={predicted!r} ({latency_ms} ms)"
@@ -187,9 +231,32 @@ def evaluate(
         zero_division=0,
         output_dict=True,
     )
+    category_report: dict[str, dict[str, Any]] = {}
+    for category in sorted(set(categories)):
+        indices = [i for i, value in enumerate(categories) if value == category]
+        category_true = [y_true[i] for i in indices]
+        category_pred = [y_pred[i] for i in indices]
+        category_report[category] = {
+            "samples": len(indices),
+            "accuracy": round(float(accuracy_score(category_true, category_pred)), 4),
+            "macro_f1": round(
+                float(
+                    precision_recall_fscore_support(
+                        category_true,
+                        category_pred,
+                        labels=VERDICT_LABELS,
+                        average="macro",
+                        zero_division=0,
+                    )[2]
+                ),
+                4,
+            ),
+        }
 
     return {
         "total_samples": len(records),
+        "split": split,
+        "category_metrics": category_report,
         "evaluated_samples": len(y_true),
         "failed_samples": len(errors),
         "accuracy": accuracy,
@@ -237,6 +304,12 @@ def main() -> None:
         help="Maximum sources per claim.",
     )
     parser.add_argument(
+        "--split",
+        choices=["all", "development", "test"],
+        default="all",
+        help="Evaluate all records or only the development/locked test split.",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -249,6 +322,7 @@ def main() -> None:
         mode=args.mode,
         api_url=args.api_url,
         max_sources=args.max_sources,
+        split=args.split,
     )
 
     print("\n=== Evaluation Summary ===")

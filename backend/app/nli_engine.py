@@ -288,7 +288,7 @@ def _nli_predict_probs(
         import torch.nn.functional as F  # type: ignore
 
         results: list[dict[str, float]] = []
-        batch_size = 8
+        batch_size = 1
 
         for i in range(0, len(premises), batch_size):
             batch_premises = premises[i : i + batch_size]
@@ -301,7 +301,7 @@ def _nli_predict_probs(
                 max_length=512,
             )
 
-            with torch.no_grad():
+            with torch.inference_mode():
                 logits = model(**inputs).logits
                 probs = F.softmax(logits, dim=-1)
 
@@ -309,6 +309,7 @@ def _nli_predict_probs(
                 dist = {"entailment": 0.0, "contradiction": 0.0, "neutral": 0.0}
                 for idx, val in enumerate(prob):
                     raw_label = id2label.get(idx, "neutral").lower()
+                    float(val.item())
                     if raw_label == "entailment":
                         dist["entailment"] += float(val.item())
                     elif raw_label == "contradiction":
@@ -323,7 +324,7 @@ def _nli_predict_probs(
         return [{"entailment": 0.0, "contradiction": 0.0, "neutral": 1.0}] * len(premises)
 
 
-def _nli_predict(
+def nli_predict(
     claim: str, snippets: list[str]
 ) -> list[tuple[str, float]]:
     """Run NLI inference over (snippet=premise, claim=hypothesis) pairs.
@@ -344,7 +345,7 @@ def _nli_predict(
     dists = _nli_predict_probs(claim, snippets)
     results: list[tuple[str, float]] = []
     for dist in dists:
-        label = max(dist, key=dist.get)
+        label = max(dist, key=lambda key: dist[key])
         conf = float(max(0.0, min(1.0, dist[label])))
         if label == "contradiction" and (
             conf < _NLI_CONTRADICTION_THRESHOLD

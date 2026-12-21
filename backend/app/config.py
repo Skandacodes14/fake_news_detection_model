@@ -19,6 +19,10 @@ SERPER_NEWS_URL = os.getenv(
 NEWS_API_KEY = os.getenv("NEWS_API_KEY", "").strip()
 NEWS_API_URL = os.getenv("NEWS_API_URL", "https://newsapi.org/v2/everything").strip()
 API_TIMEOUT_SECONDS = int(os.getenv("API_TIMEOUT_SECONDS", "10"))
+NEWSAPI_RETRY_ATTEMPTS = int(os.getenv("NEWSAPI_RETRY_ATTEMPTS", "2"))
+NEWSAPI_RETRY_BACKOFF_SECONDS = float(
+    os.getenv("NEWSAPI_RETRY_BACKOFF_SECONDS", "0.5")
+)
 MAX_CANDIDATE_ARTICLES = int(os.getenv("MAX_CANDIDATE_ARTICLES", "30"))
 TOP_K_EVIDENCE = int(os.getenv("TOP_K_EVIDENCE", "10"))
 
@@ -142,3 +146,16 @@ BLOCKED_DOMAINS = (
     "pinterest.com",
 )
 TRUSTED_SOURCES_ONLY = os.getenv("TRUSTED_SOURCES_ONLY", "true").lower() == "true"
+
+# Domains used for a final official-source retrieval fallback.
+OFFICIAL_DOMAINS = (
+    "who.int",
+    "nasa.gov",
+    "cdc.gov",
+    "nih.gov",
+    "un.org",
+    "isro.gov.in",
+    "pib.gov.in",
+    "gov.in",
+    "gov.uk",
+)
