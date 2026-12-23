@@ -1332,13 +1332,39 @@ function buildArticleGroup(heading, items, emptyMessage) {
   return wrapper;
 }
 
-function renderResults(data, submittedInput) {
+function setResultsTab(tabName) {
+  const evidenceTab = $("tab-evidence-report");
+  const geminiTab = $("tab-gemini-result");
+  const evidenceBody = $("results-body");
+  const geminiBody = $("gemini-results-body");
+  if (!evidenceTab || !geminiTab || !evidenceBody || !geminiBody) return;
+
+  const showGemini = tabName === "gemini";
+  evidenceTab.classList.toggle("is-active", !showGemini);
+  geminiTab.classList.toggle("is-active", showGemini);
+  evidenceTab.setAttribute("aria-selected", String(!showGemini));
+  geminiTab.setAttribute("aria-selected", String(showGemini));
+  evidenceBody.hidden = showGemini;
+  geminiBody.hidden = !showGemini;
+}
+
+if ($("tab-evidence-report")) {
+  $("tab-evidence-report").addEventListener("click", () => setResultsTab("evidence"));
+}
+if ($("tab-gemini-result")) {
+  $("tab-gemini-result").addEventListener("click", () => setResultsTab("gemini"));
+}
+
+function renderResults(data, submittedInput, options = {}) {
   const resultsSection = $("results");
   const resultsBody = $("results-body");
+  const geminiBody = $("gemini-results-body");
   const liveStatus = $("results-live-status");
   if (!resultsSection || !resultsBody) return;
 
   resultsBody.replaceChildren();
+  if (geminiBody) geminiBody.replaceChildren();
+  setResultsTab("evidence");
   const [assessmentLabel, assessmentTone] = resolveAssessment(data.verdict);
 
   // Submitted vs Normalized claim summary
@@ -1375,6 +1401,19 @@ function renderResults(data, submittedInput) {
   assessmentCopy.append(metaRow);
   assessmentPanel.append(scoreBox, assessmentCopy);
 
+  // Optional Gemini LLM summary block
+  const llmText = typeof data.llm_analysis === "string" ? data.llm_analysis.trim() : "";
+  let llmPanel = null;
+  if (llmText) {
+    llmPanel = createEl("div", "panel llm-card");
+    const llmHeader = createEl("div", "llm-header");
+    llmHeader.append(
+      createEl("span", "llm-badge", "Gemini AI Summary"),
+      createEl("span", "llm-sub", "LLM interpretation of retrieved evidence")
+    );
+    llmPanel.append(llmHeader, createEl("p", "llm-text", llmText));
+  }
+
   const disclaimer = createEl(
     "p",
     "results-disclaimer",
@@ -1395,13 +1434,65 @@ function renderResults(data, submittedInput) {
     "No additional neutral or contextual reporting was returned."
   );
 
-  resultsBody.append(claimsPanel, assessmentPanel, disclaimer, columns, relatedGroup);
+  if (llmPanel) {
+    resultsBody.append(claimsPanel, assessmentPanel, llmPanel, disclaimer, columns, relatedGroup);
+  } else {
+    resultsBody.append(claimsPanel, assessmentPanel, disclaimer, columns, relatedGroup);
+  }
+
+  // Dedicated Gemini Result tab panel
+  if (geminiBody) {
+    const geminiWindow = createEl("div", "panel gemini-window");
+    const winHeader = createEl("div", "llm-header");
+    winHeader.append(
+      createEl("span", "llm-badge", "Gemini AI Summary"),
+      createEl("span", "llm-sub", "Model: gemini-3.5-flash-lite")
+    );
+    const winClaim = createEl("p", "claim-label", "Analyzed Claim");
+    const winClaimVal = createEl("p", "claim-value", data.claim || submittedInput);
+    const winBody = createEl(
+      "p",
+      "llm-text",
+      llmText ||
+        "No Gemini summary was returned for this request. Make sure GEMINI_API_KEY is set in backend/.env and the backend server was restarted."
+    );
+    const winMeta = createEl("div", "assessment-meta");
+    winMeta.append(
+      createEl("span", "meta-pill", "NLI Verdict: " + assessmentLabel),
+      createEl("span", "meta-pill", "Confidence: " + formatPct(data.confidence)),
+      createEl("span", "meta-pill", sources.length + " source" + (sources.length === 1 ? "" : "s"))
+    );
+    geminiWindow.append(winHeader, winClaim, winClaimVal, winBody, winMeta);
+    geminiBody.append(geminiWindow);
+  }
+
   resultsSection.hidden = false;
   if (liveStatus) {
     liveStatus.textContent =
       "Verification complete. Assessment: " + assessmentLabel + ". Found " + sources.length + " sources.";
   }
   resultsSection.scrollIntoView({ behavior: "smooth", block: "start" });
+
+  if (options.showInsufficientPopup && assessmentTone === "low") {
+    const pipelineReasonEl = $("insufficient-pipeline-reason");
+    const geminiWrapEl = $("insufficient-gemini-wrap");
+    const geminiReasonEl = $("insufficient-gemini-reason");
+    if (pipelineReasonEl) {
+      pipelineReasonEl.textContent =
+        data.summary ||
+        "Retrieved evidence was too weak, missing, or neutral to confirm or refute this claim.";
+    }
+    if (geminiWrapEl && geminiReasonEl) {
+      if (llmText) {
+        geminiReasonEl.textContent = llmText;
+        geminiWrapEl.hidden = false;
+      } else {
+        geminiReasonEl.textContent = "";
+        geminiWrapEl.hidden = true;
+      }
+    }
+    openDialog("insufficient-dialog");
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -1485,7 +1576,7 @@ if ($("verify-form")) {
       const result = await requestVerification(submittedText);
       setBackendBanner(true, "");
       recordVerificationHistory(submittedInputType, submittedText, result);
-      renderResults(result, submittedText);
+      renderResults(result, submittedText, { showInsufficientPopup: true });
     } catch (err) {
       const isTimeout = err && err.name === "AbortError";
       const isNetwork = err instanceof TypeError;

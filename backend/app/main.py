@@ -11,6 +11,8 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from . import config as _config  # noqa: F401 - loads backend/.env
+from .llm_explainer import generate_llm_analysis
 from .schemas import (
     ErrorResponse,
     HealthResponse,
@@ -322,12 +324,25 @@ def verify_claim(request: VerifyRequest) -> VerifyResponse:
             detail=str(exc),
         ) from exc
 
+    llm_analysis = (
+        None
+        if _is_mock_mode()
+        else generate_llm_analysis(
+            claim=result["claim"],
+            verdict=result["verdict"],
+            confidence=result["confidence"],
+            summary=result["summary"],
+            sources=result["sources"],
+        )
+    )
+
     elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
     response = VerifyResponse(
         claim=result["claim"],
         verdict=result["verdict"],
         confidence=result["confidence"],
         summary=result["summary"],
+        llm_analysis=llm_analysis,
         sources=result["sources"],
         cached=False,
         latency_ms=elapsed_ms,

@@ -536,3 +536,26 @@ def test_provider_fallback_reaches_official_sources(
     results = retrieval_mod.fetch_from_api("test query", max_results=3)
     assert len(results) == 1
     assert results[0]["publisher"] == "Official Agency"
+
+
+def test_llm_explainer_without_key_and_with_mocked_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.llm_explainer as llm_mod
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert llm_mod.generate_llm_analysis("Test claim", "Supported", 0.9, "Summary", []) is None
+
+    class FakeResp:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "candidates": [
+                    {"content": {"parts": [{"text": "Gemini summary based on evidence."}]}}
+                ]
+            }
+
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-gemini-key")
+    monkeypatch.setattr(llm_mod.httpx, "post", lambda *args, **kwargs: FakeResp())
+    out = llm_mod.generate_llm_analysis("Test claim", "Supported", 0.9, "Summary", [])
+    assert out == "Gemini summary based on evidence."

@@ -1297,6 +1297,79 @@ textarea {
   text-align: center;
 }
 
+.llm-card {
+  margin-bottom: 14px;
+  border-left: 4px solid var(--accent, #2563eb);
+  background: var(--bg-elevated);
+}
+
+.llm-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.llm-badge {
+  display: inline-block;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--accent, #2563eb);
+}
+
+.llm-sub {
+  font-size: 0.82rem;
+  color: var(--text-muted, #64748b);
+}
+
+.llm-text {
+  margin: 0;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.results-tabs {
+  display: inline-flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+
+.results-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted, #64748b);
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 8px 16px;
+  border-radius: calc(var(--radius-md) - 2px);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.results-tab:hover {
+  color: var(--text);
+}
+
+.results-tab.is-active {
+  background: var(--accent, #2563eb);
+  color: #ffffff;
+}
+
+.gemini-window {
+  display: grid;
+  gap: 12px;
+  border-left: 4px solid var(--accent, #2563eb);
+}
+
 .assessment-score strong {
   font: 700 1.85rem/1.1 var(--font-display);
 }

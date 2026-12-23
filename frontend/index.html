@@ -15,7 +15,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,600;6..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Poppins:ital,wght@0,500;0,600;0,700;1,600;1,700&display=swap" rel="stylesheet">
 
   <!-- Core app styles and intro overlay styles (must stay in the same folder as index.html) -->
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=4">
   <link rel="stylesheet" href="intro.css">
 
   <!-- Load saved light/dark preference before painting the body -->
@@ -471,7 +471,12 @@
             </div>
             <p id="results-live-status" class="sr-only" aria-live="polite"></p>
           </div>
-          <div id="results-body"></div>
+          <div class="results-tabs" role="tablist" aria-label="Result view tabs">
+            <button type="button" class="results-tab is-active" id="tab-evidence-report" role="tab" aria-selected="true" aria-controls="results-body">Evidence Report</button>
+            <button type="button" class="results-tab" id="tab-gemini-result" role="tab" aria-selected="false" aria-controls="gemini-results-body">Gemini Result</button>
+          </div>
+          <div id="results-body" role="tabpanel" aria-labelledby="tab-evidence-report"></div>
+          <div id="gemini-results-body" role="tabpanel" aria-labelledby="tab-gemini-result" hidden></div>
         </section>
 
         <!-- Core Capabilities Grid -->
@@ -782,8 +787,26 @@
     </div>
   </dialog>
 
+  <dialog id="insufficient-dialog" class="modal" aria-labelledby="insufficient-dialog-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="insufficient-dialog-title">Insufficient Evidence</h3>
+        <button type="button" class="modal-close" data-close-dialog aria-label="Close dialog">&times;</button>
+      </div>
+      <p class="claim-label">Pipeline Reason</p>
+      <p id="insufficient-pipeline-reason"></p>
+      <div id="insufficient-gemini-wrap" hidden>
+        <p class="claim-label" style="margin-top: 12px;">Gemini AI Explanation</p>
+        <p id="insufficient-gemini-reason"></p>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn-verify" data-close-dialog>Got it</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Load intro.js BEFORE app.js so window.VeriFactIntro exists when app.js boots -->
   <script src="intro.js"></script>
-  <script src="app.js"></script>
+  <script src="app.js?v=4"></script>
 </body>
 </html>
